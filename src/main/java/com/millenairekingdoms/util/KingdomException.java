@@ -21,6 +21,9 @@ public final class KingdomException extends IllegalArgumentException {
         this.fallback = fallback;
         this.args = args;
     }
+    public String key() {
+        return key;
+    }
     public MutableComponent component() {
         return Component.translatableWithFallback(key, fallback, args);
     }

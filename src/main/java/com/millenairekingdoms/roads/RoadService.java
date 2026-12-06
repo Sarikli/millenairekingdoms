@@ -17,12 +17,16 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
 import org.millenaire.building.BuildingInstance;
 import org.millenaire.culture.ModCultures;
 import org.millenaire.culture.VillageType;
@@ -37,8 +41,24 @@ public final class RoadService {
     public record PairPreview(UUID villageA, String nameA, UUID villageB, String nameB, int distanceBlocks,
             long stipendDeniers, int materialUnits, boolean blocked, String blockedReasonKey) {}
 
-    private static final int MAX_NPC_ROUTE_ATTEMPTS_PER_DAY = 3;
+    private static final int MAX_NPC_ROUTE_PLANS_PER_KINGDOM_PER_DAY = 1;
+    private static final int MAX_NPC_ROUTE_PLANS_PER_LEVEL_PER_DAY = 2;
+    public static final long NPC_ROUTE_FAILURE_COOLDOWN_DAYS = 30L;
+    public static final long NPC_TRANSIENT_FAILURE_COOLDOWN_DAYS = 3L;
     private static final long MAX_INACTIVE_TICK_GAP = 100L;
+
+    private record VillagePair(UUID low, UUID high) {
+        static VillagePair of(UUID a, UUID b) {
+            return a.compareTo(b) <= 0 ? new VillagePair(a, b) : new VillagePair(b, a);
+        }
+    }
+
+    private static final Map<ResourceKey<Level>, Map<VillagePair, Long>> NPC_PAIR_COOLDOWN_UNTIL_DAY =
+            new ConcurrentHashMap<>();
+
+    public static void clearRuntime() {
+        NPC_PAIR_COOLDOWN_UNTIL_DAY.clear();
+    }
 
     private RoadService() {}
 
@@ -106,9 +126,50 @@ public final class RoadService {
             throw new KingdomException(
                     "millenairekingdoms.road.error.lone_building", "Royal roads cannot connect lone buildings.");
 
-        GateEndpoint epA = resolveGateEndpoint(level, vA, vB.getCenter());
-        GateEndpoint epB = resolveGateEndpoint(level, vB, epA.thresholdPos());
-        VillageFootprint corridor = corridorFootprint(level, epA.thresholdPos(), epB.thresholdPos());
+        boolean useEndpointTypeRadius = shouldUseEndpointTypeRadius(vA, vB);
+        GateEndpoint epA = resolveGateEndpoint(level, vA, vB.getCenter(), useEndpointTypeRadius);
+        GateEndpoint epB = resolveGateEndpoint(level, vB, epA.thresholdPos(), useEndpointTypeRadius);
+        int directDist = (int) Math.round(RoyalPrices.horizontalDistance(epA.thresholdPos(), epB.thresholdPos()));
+        if (directDist < 4) {
+            throw new KingdomException("millenairekingdoms.road.error.invalid_route", "Unable to plan this road route.");
+        }
+        if (directDist > cfg.maxSegmentDistance()) {
+            throw new KingdomException("millenairekingdoms.road.error.too_far",
+                    "Selected villages exceed the maximum road distance (%s blocks).", cfg.maxSegmentDistance());
+        }
+
+        // Verify treasury availability and minimum straight-line stipend BEFORE running expensive terrain A* planning.
+        long minStipend = upfrontStipend(directDist, cfg);
+        boolean anyStipendConfigured = cfg.upfrontBaseDeniers() > 0 || cfg.upfrontDeniersPer64Blocks() > 0;
+        long cachedSpendable = -1L;
+        long cachedNpcReserve = 0L;
+        if (minStipend > 0 || anyStipendConfigured) {
+            if (player == null) {
+                cachedSpendable = ExpeditionPricingService.spendableTreasury(level, data, k.id());
+                cachedNpcReserve = RoyalPrices.npcReserve(EconomyService.dailyIncome(level, data, k.id()));
+                if (minStipend > 0 && !RoyalPrices.npcCanAfford(cachedSpendable, minStipend, cachedNpcReserve)) {
+                    throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
+                            "Capital treasury cannot cover the upfront road stipend (%s deniers).", minStipend);
+                }
+            } else if (minStipend > 0) {
+                if (!TreasuryService.loaded(level, k))
+                    throw new KingdomException("millenairekingdoms.road.error.treasury_unloaded",
+                            "Capital treasury chest is unloaded; cannot pay road stipend (%s deniers).", minStipend);
+                try {
+                    cachedSpendable = RoyalTreasurySnapshot.forPlayer(player).spendableValue();
+                } catch (RuntimeException unavailable) {
+                    throw new KingdomException("millenairekingdoms.road.error.payment_failed_reason",
+                            "Could not pay upfront road stipend (%s deniers): %s.",
+                            minStipend, unavailable.getMessage());
+                }
+                if (cachedSpendable < minStipend) {
+                    throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
+                            "Capital treasury cannot cover the upfront road stipend (%s deniers).", minStipend);
+                }
+            }
+        }
+
+        VillageFootprint corridor = corridorFootprint(level, vA, vB, epA, epB, useEndpointTypeRadius);
         RoadPlanner.ExistingRoadQuery existingRoads = RoadPlanner.ExistingRoadIndex.fromSegments(
                 roadData.allSegments(), epA.thresholdPos(), epB.thresholdPos());
         PlanResult plan = RoadPlanner.planWithFlushApproaches(level, epA.thresholdPos(), epA.approachPos(),
@@ -128,8 +189,12 @@ public final class RoadService {
         long stipend = upfrontStipend(plan.totalBlocks(), cfg);
         if (stipend > 0) {
             if (player == null) {
-                long spendable = ExpeditionPricingService.spendableTreasury(level, data, k.id());
-                long reserve = RoyalPrices.npcReserve(EconomyService.dailyIncome(level, data, k.id()));
+                long spendable = cachedSpendable >= 0
+                        ? cachedSpendable
+                        : ExpeditionPricingService.spendableTreasury(level, data, k.id());
+                long reserve = cachedNpcReserve > 0
+                        ? cachedNpcReserve
+                        : RoyalPrices.npcReserve(EconomyService.dailyIncome(level, data, k.id()));
                 if (!RoyalPrices.npcCanAfford(spendable, stipend, reserve)) {
                     throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
                             "Capital treasury cannot cover the upfront road stipend (%s deniers).", stipend);
@@ -138,13 +203,16 @@ public final class RoadService {
                 if (!TreasuryService.loaded(level, k))
                     throw new KingdomException("millenairekingdoms.road.error.treasury_unloaded",
                             "Capital treasury chest is unloaded; cannot pay road stipend (%s deniers).", stipend);
-                long spendable;
-                try {
-                    spendable = RoyalTreasurySnapshot.forPlayer(player).spendableValue();
-                } catch (RuntimeException unavailable) {
-                    // Not necessarily unloaded: show the real reason.
-                    throw new KingdomException("millenairekingdoms.road.error.payment_failed_reason",
-                            "Could not pay upfront road stipend (%s deniers): %s.", stipend, unavailable.getMessage());
+                long spendable = cachedSpendable;
+                if (spendable < 0) {
+                    try {
+                        spendable = RoyalTreasurySnapshot.forPlayer(player).spendableValue();
+                    } catch (RuntimeException unavailable) {
+                        // Not necessarily unloaded: show the real reason.
+                        throw new KingdomException("millenairekingdoms.road.error.payment_failed_reason",
+                                "Could not pay upfront road stipend (%s deniers): %s.",
+                                stipend, unavailable.getMessage());
+                    }
                 }
                 if (spendable < stipend) {
                     throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
@@ -226,12 +294,15 @@ public final class RoadService {
         }
 
         // 2. NPC Kingdom Autonomy: start at most 1 road project if none is active and economic reserve allows it.
+        int plansRemaining = MAX_NPC_ROUTE_PLANS_PER_LEVEL_PER_DAY;
         for (Kingdom k : kingdomData.kingdoms()) {
+            if (plansRemaining <= 0)
+                break;
             if (!k.active() || k.fallen() || !kingdomData.npcGoverned(k.id()))
                 continue;
             if (roadData.activeSegment(k.id()) != null)
                 continue;
-            tryStartNpcRoad(level, kingdomData, roadData, k, cfg);
+            plansRemaining -= tryStartNpcRoad(level, kingdomData, roadData, k, cfg, day);
         }
     }
 
@@ -375,11 +446,30 @@ public final class RoadService {
         }
     }
 
-    private static void tryStartNpcRoad(ServerLevel level, KingdomSavedData kingdomData, RoadSavedData roadData,
-            Kingdom k, RoadConfig.Settings cfg) {
+    private static int tryStartNpcRoad(ServerLevel level, KingdomSavedData kingdomData, RoadSavedData roadData,
+            Kingdom k, RoadConfig.Settings cfg, long day) {
         Set<UUID> members = kingdomData.members(k.id());
         if (members.size() < 2)
-            return;
+            return 0;
+
+        // Check loaded capital treasury and reserve BEFORE scanning village gates or invoking A* route planning.
+        boolean stipendEnabled = cfg.upfrontBaseDeniers() > 0 || cfg.upfrontDeniersPer64Blocks() > 0;
+        long spendable = Long.MAX_VALUE;
+        long reserve = 0L;
+        if (stipendEnabled) {
+            spendable = ExpeditionPricingService.spendableTreasury(level, kingdomData, k.id());
+            if (spendable < 0)
+                return 0;
+            reserve = RoyalPrices.npcReserve(EconomyService.dailyIncome(level, kingdomData, k.id()));
+            long minPossible = upfrontStipend(4, cfg);
+            if (minPossible > 0 && !RoyalPrices.npcCanAfford(spendable, minPossible, reserve))
+                return 0;
+        }
+
+        Map<VillagePair, Long> cooldowns =
+                NPC_PAIR_COOLDOWN_UNTIL_DAY.computeIfAbsent(level.dimension(), d -> new ConcurrentHashMap<>());
+        cooldowns.entrySet().removeIf(e -> e.getValue() <= day);
+
         Set<UUID> connected = roadData.connectedToCapital(kingdomData, k.id());
         Set<UUID> anchors = connected.isEmpty() ? Set.of(k.capital()) : connected;
 
@@ -391,37 +481,58 @@ public final class RoadService {
             Village mv = PoliticsService.village(level, m);
             if (mv == null)
                 continue;
+            VillageType mType = ModCultures.getVillageType(mv.getVillageTypeId());
+            if (mType == null || mType.loneBuilding())
+                continue;
             for (UUID a : anchors) {
                 if (roadData.hasActiveOrCompletedLink(a, m))
+                    continue;
+                if (cooldowns.getOrDefault(VillagePair.of(a, m), -1L) > day)
                     continue;
                 Village av = PoliticsService.village(level, a);
                 if (av == null)
                     continue;
+                VillageType aType = ModCultures.getVillageType(av.getVillageTypeId());
+                if (aType == null || aType.loneBuilding())
+                    continue;
                 BlockPos start = borderPostOrCenter(av, mv.getCenter());
                 BlockPos end = borderPostOrCenter(mv, start);
                 int dist = (int) Math.round(RoyalPrices.horizontalDistance(start, end));
-                if (dist <= cfg.maxSegmentDistance() && dist >= 4)
-                    candidates.add(new Candidate(a, m, dist));
+                if (dist > cfg.maxSegmentDistance() || dist < 4)
+                    continue;
+                long minStipend = upfrontStipend(dist, cfg);
+                if (stipendEnabled && minStipend > 0 && !RoyalPrices.npcCanAfford(spendable, minStipend, reserve))
+                    continue;
+                candidates.add(new Candidate(a, m, dist));
             }
         }
         if (candidates.isEmpty())
-            return;
+            return 0;
         candidates.sort(Comparator.comparingInt(Candidate::dist)
                                 .thenComparing(Candidate::unconnected)
                                 .thenComparing(Candidate::anchor));
 
-        // Route planning runs on the server thread; bound the attempts per kingdom per day.
-        int attempts = 0;
+        // Route planning runs on the server thread; bound actual A* plans per kingdom per day and cache failures.
+        int planned = 0;
         for (Candidate c : candidates) {
-            if (attempts++ >= MAX_NPC_ROUTE_ATTEMPTS_PER_DAY)
-                return;
+            if (planned >= MAX_NPC_ROUTE_PLANS_PER_KINGDOM_PER_DAY)
+                break;
+            planned++;
             try {
                 if (orderNpcRoad(level, k.id(), c.anchor(), c.unconnected()) != null)
-                    return;
+                    return planned;
+            } catch (KingdomException refused) {
+                String key = refused.key();
+                boolean routeBlocked = key != null
+                        && (key.endsWith(".wide_ocean") || key.endsWith(".too_far")
+                                || key.endsWith(".invalid_route") || key.endsWith(".lone_building"));
+                long pauseDays = routeBlocked ? NPC_ROUTE_FAILURE_COOLDOWN_DAYS : NPC_TRANSIENT_FAILURE_COOLDOWN_DAYS;
+                cooldowns.put(VillagePair.of(c.anchor(), c.unconnected()), day + pauseDays);
             } catch (RuntimeException ignored) {
-                // Skip invalid ocean or over-distance candidate and try next closest link.
+                cooldowns.put(VillagePair.of(c.anchor(), c.unconnected()), day + NPC_TRANSIENT_FAILURE_COOLDOWN_DAYS);
             }
         }
+        return planned;
     }
 
     /** Returns eligible / visible village pairs for the kingdom screen without loading unloaded chunks. */
@@ -468,9 +579,26 @@ public final class RoadService {
     /** Straight approach length (blocks) between a village threshold and the open-country route. */
     private static final int APPROACH_LENGTH = 6;
     /** Extra blocks an approach may be extended so it leaves the village footprint before free routing starts. */
-    private static final int MAX_APPROACH_EXTENSION = 24;
+    private static final int MAX_APPROACH_EXTENSION = 64;
     /** Blocks of the straight line toward the other village inspected when scoring an endpoint. */
-    private static final int SCORE_LOOKAHEAD = 64;
+    private static final int SCORE_LOOKAHEAD = 96;
+
+    private static boolean shouldUseEndpointTypeRadius(Village vA, Village vB) {
+        if (vA == null || vB == null || vA.getCenter() == null || vB.getCenter() == null)
+            return false;
+        int rA = VillageFootprint.hasPerimeterStructures(vA) ? 0 : VillageFootprint.declaredRadius(vA);
+        int rB = VillageFootprint.hasPerimeterStructures(vB) ? 0 : VillageFootprint.declaredRadius(vB);
+        return RoyalPrices.horizontalDistance(vA.getCenter(), vB.getCenter()) > rA + rB + 24.0;
+    }
+
+    private static boolean shouldUseSingleTypeRadius(Village village, BlockPos toward) {
+        if (village == null || village.getCenter() == null || toward == null)
+            return false;
+        if (VillageFootprint.hasPerimeterStructures(village))
+            return false;
+        int r = VillageFootprint.declaredRadius(village);
+        return RoyalPrices.horizontalDistance(village.getCenter(), toward) > r + 24.0;
+    }
 
     public static BlockPos borderPostOrCenter(Village village, BlockPos toward) {
         return resolveGateEndpoint(village, toward).thresholdPos();
@@ -481,26 +609,33 @@ public final class RoadService {
      * by how well it faces the other village and how much of the village the road would have to cross:
      * <ol>
      *   <li>Border gates ({@code borderpost_gate} / {@code full_wall_gateway}), then plain border posts.</li>
-     *   <li>The outermost cell of the village's own path network on the side facing the other village.</li>
-     *   <li>The edge of the village footprint (all building boxes + margin) along the line to the other village.</li>
+     *   <li>The outermost cell of the village's own path network if it already reaches the outer village border.</li>
+     *   <li>The outer edge of the solid village boundary along the line to the other village.</li>
      * </ol>
-     * The approach always leaves the village footprint before free routing starts, so the highway never runs
-     * through the village interior.
+     * The approach always leaves the village boundary before free routing starts, so the highway never enters
+     * the village territory.
      */
     public static GateEndpoint resolveGateEndpoint(Village village, BlockPos toward) {
         return resolveGateEndpoint(null, village, toward);
     }
 
     public static GateEndpoint resolveGateEndpoint(ServerLevel level, Village village, BlockPos toward) {
-        VillageFootprint footprint = VillageFootprint.of(List.of(village), VillageFootprint.DEFAULT_MARGIN);
+        return resolveGateEndpoint(level, village, toward, shouldUseSingleTypeRadius(village, toward));
+    }
+
+    public static GateEndpoint resolveGateEndpoint(
+            ServerLevel level, Village village, BlockPos toward, boolean includeTypeRadius) {
+        VillageFootprint coreBorder = VillageFootprint.of(List.of(village), 0, includeTypeRadius);
+        VillageFootprint footprint = VillageFootprint.of(
+                List.of(village), VillageFootprint.DEFAULT_MARGIN, includeTypeRadius);
         Scored best = bestBuildingEndpoint(village, toward, footprint, 1);
         if (best == null)
             best = bestBuildingEndpoint(village, toward, footprint, 2);
         if (best != null)
             return best.endpoint();
 
-        Scored path = bestPathNetworkEndpoint(village, toward, footprint);
-        Scored edge = footprintEdgeEndpoint(village, toward, footprint);
+        Scored path = bestPathNetworkEndpoint(village, toward, coreBorder, footprint);
+        Scored edge = footprintEdgeEndpoint(village, toward, coreBorder, footprint);
         if (path != null && (edge == null || path.score() <= edge.score() + 24.0))
             return path.endpoint();
         if (edge != null)
@@ -580,8 +715,9 @@ public final class RoadService {
                 : new BlockPos(lateral, origin.getY(), origin.getZ() + out[1]);
     }
 
-    /** Picks the outermost village path cell facing the other village and leaves the village from it. */
-    private static Scored bestPathNetworkEndpoint(Village village, BlockPos toward, VillageFootprint footprint) {
+    /** Picks an outer village path cell only when it already reaches the village boundary facing the target. */
+    private static Scored bestPathNetworkEndpoint(
+            Village village, BlockPos toward, VillageFootprint coreBorder, VillageFootprint footprint) {
         var manager = village.getPathManager();
         if (manager == null)
             return null;
@@ -614,12 +750,16 @@ public final class RoadService {
             return null;
         int[] out = cardinalToward(toward.getX() - p.getX(), toward.getZ() - p.getZ());
         BlockPos threshold = p.offset(out[0], 0, out[1]);
+        // Never anchor a Royal Road to an internal path deep inside the village territory.
+        if (coreBorder.contains(threshold.getX(), threshold.getZ()))
+            return null;
         BlockPos approach = extendOutOfFootprint(threshold, out, footprint);
         return new Scored(new GateEndpoint(threshold, approach), endpointScore(approach, out, toward, footprint));
     }
 
-    /** Leaves the village footprint along the straight line from the village center toward the other village. */
-    private static Scored footprintEdgeEndpoint(Village village, BlockPos toward, VillageFootprint footprint) {
+    /** Leaves the village boundary along the straight line from the village center toward the other village. */
+    private static Scored footprintEdgeEndpoint(
+            Village village, BlockPos toward, VillageFootprint coreBorder, VillageFootprint footprint) {
         BlockPos vc = village.getCenter();
         double dx = toward.getX() - vc.getX();
         double dz = toward.getZ() - vc.getZ();
@@ -627,13 +767,11 @@ public final class RoadService {
         if (len < 1e-6)
             return null;
         int[] out = cardinalToward((int) Math.round(dx), (int) Math.round(dz));
-        int limit = (int) Math.min(len, 192);
-        int outsideRun = 0;
+        int limit = (int) Math.min(len, 256);
         for (int t = 0; t <= limit; t++) {
             int x = (int) Math.round(vc.getX() + dx * t / len);
             int z = (int) Math.round(vc.getZ() + dz * t / len);
-            outsideRun = footprint.contains(x, z) ? 0 : outsideRun + 1;
-            if (outsideRun >= 3) {
+            if (!coreBorder.contains(x, z)) {
                 BlockPos threshold = new BlockPos(x, vc.getY(), z);
                 BlockPos approach = extendOutOfFootprint(threshold, out, footprint);
                 return new Scored(new GateEndpoint(threshold, approach),
@@ -677,22 +815,50 @@ public final class RoadService {
         return new int[] { 0, dz >= 0 ? 1 : -1 };
     }
 
-    /** Footprint of every village whose center lies near the straight corridor between two endpoints. */
-    static VillageFootprint corridorFootprint(ServerLevel level, BlockPos a, BlockPos b) {
-        List<Village> nearby = new ArrayList<>();
-        double pad = 480.0 + 160.0;
+    /** Solid boundary footprint of every village near the corridor between two endpoints. */
+    static VillageFootprint corridorFootprint(ServerLevel level, Village vA, Village vB,
+            GateEndpoint epA, GateEndpoint epB, boolean useEndpointTypeRadius) {
+        BlockPos a = epA.thresholdPos();
+        BlockPos b = epB.thresholdPos();
+        BlockPos appA = epA.approachPos();
+        BlockPos appB = epB.approachPos();
+        double pad = 480.0 + 180.0;
         int minX = Math.min(a.getX(), b.getX());
         int maxX = Math.max(a.getX(), b.getX());
         int minZ = Math.min(a.getZ(), b.getZ());
         int maxZ = Math.max(a.getZ(), b.getZ());
+        UUID idA = vA.getId().uuid();
+        UUID idB = vB.getId().uuid();
+        List<int[]> boxes = new ArrayList<>();
         for (Village v : VillageSavedData.get(level).getVillageManager().getAllVillages()) {
             BlockPos c = v.getCenter();
             if (c == null)
                 continue;
-            if (c.getX() >= minX - pad && c.getX() <= maxX + pad && c.getZ() >= minZ - pad && c.getZ() <= maxZ + pad)
-                nearby.add(v);
+            if (c.getX() < minX - pad || c.getX() > maxX + pad || c.getZ() < minZ - pad || c.getZ() > maxZ + pad)
+                continue;
+            UUID vid = v.getId().uuid();
+            if (vid.equals(idA) || vid.equals(idB)) {
+                int[] box = VillageFootprint.villageBoundaryBox(
+                        v, VillageFootprint.DEFAULT_MARGIN, useEndpointTypeRadius);
+                if (box != null)
+                    boxes.add(box);
+            } else {
+                int[] fullBox = VillageFootprint.villageBoundaryBox(v, VillageFootprint.DEFAULT_MARGIN, true);
+                if (fullBox != null
+                        && !VillageFootprint.boxContains(fullBox, appA.getX(), appA.getZ())
+                        && !VillageFootprint.boxContains(fullBox, appB.getX(), appB.getZ())) {
+                    boxes.add(fullBox);
+                } else {
+                    int[] hullBox = VillageFootprint.villageBoundaryBox(v, VillageFootprint.DEFAULT_MARGIN, false);
+                    if (hullBox != null
+                            && !VillageFootprint.boxContains(hullBox, appA.getX(), appA.getZ())
+                            && !VillageFootprint.boxContains(hullBox, appB.getX(), appB.getZ())) {
+                        boxes.add(hullBox);
+                    }
+                }
+            }
         }
-        return VillageFootprint.of(nearby, VillageFootprint.DEFAULT_MARGIN);
+        return VillageFootprint.fromBoxes(boxes);
     }
 
     public static boolean isGateOrBorderPost(BuildingInstance b) {

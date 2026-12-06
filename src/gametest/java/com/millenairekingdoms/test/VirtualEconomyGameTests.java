@@ -101,9 +101,12 @@ public final class VirtualEconomyGameTests {
             h.assertTrue(VirtualEconomyService.catchUp(level, v, 2_000, ECONOMY_ONLY) == 0,
                     "Days spent loaded (native economy) are never simulated");
 
+            int totalChestSlots = v.getTownhall().getInventory().getChestPositions().size() * 27;
+            int expectedCap = Math.min(ECONOMY_ONLY.maxVirtualSlots(),
+                    totalChestSlots - VirtualEconomyService.reservedFreeSlots(totalChestSlots, ECONOMY_ONLY));
             int capacity = VirtualEconomyService.capacitySlots(v, ECONOMY_ONLY);
-            h.assertTrue(capacity == v.getTownhall().getInventory().getChestPositions().size() * 27,
-                    "The cap is the Town Hall chest slot count");
+            h.assertTrue(capacity == expectedCap,
+                    "The cap leaves reserved free slots in the Town Hall chests: " + capacity + " vs " + expectedCap);
             h.assertTrue(VirtualEconomyService.slotsUsed(state) <= capacity, "The buffer never exceeds the cap");
             var full = new LinkedHashMap<>(state.virtualChest());
             var tight = ECONOMY_ONLY.withMaxVirtualSlots(2);
@@ -209,14 +212,16 @@ public final class VirtualEconomyGameTests {
             h.assertTrue(VirtualEconomyService.drain(level, v) == 0 && physical(level, v, Items.CHERRY_LOG) == 100,
                     "A second drain moves nothing (no duplication)");
 
-            // Nearly full chests: what does not fit stays virtual, never lost or doubled.
+            // Nearly full chests: reserved free slots stay empty and only unreserved free slots are filled.
             var oak = id(Items.OAK_LOG);
-            int free = fillAllButOneSlot(level, v);
+            int free = fillAllButOneUnreservedSlot(level, v);
+            int reservedSlots = reservedSlotsOf(level, v);
             VirtualEconomyService.seed(level, v, oak, 200);
             int moved = VirtualEconomyService.drain(level, v);
             h.assertTrue(moved == 64 * free && physical(level, v, Items.OAK_LOG) == moved
-                            && state.count(oak) == 200 - moved,
-                    "Only the free slot is filled; the rest stays buffered (moved=" + moved + ")");
+                            && state.count(oak) == 200 - moved
+                            && emptySlotCount(level, v) == reservedSlots,
+                    "Only unreserved free slot is filled while reserved trading slots stay empty (moved=" + moved + ")");
             // Unload/load cycle without production: the buffer neither grows nor is re-drained twice.
             v.setActive(false);
             VirtualEconomyService.catchUp(level, v, 10, ECONOMY_ONLY);
@@ -607,6 +612,67 @@ public final class VirtualEconomyGameTests {
         }
     }
 
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void virtualEconomyPrioritizesConstructionHandoffCapsItemsAndLeavesTradingSlotsFree(GameTestHelper h) {
+        var level = h.getLevel();
+        var capped = village(h, "virtual-item-cap");
+        var loaded = RoyalShipmentSupport.village(
+                level, "virtual-handoff-priority", h.absolutePos(new BlockPos(2, 2, 2)));
+        loaded.setActive(false);
+        try {
+            // 1. Over 20 unloaded days, simulated production never exceeds maxItemStock per ordinary item.
+            var producer = productionBuilding(capped);
+            int resSlots = VirtualEconomyService.residentSlots(definition(producer));
+            for (int i = 0; i < Math.max(1, resSlots); i++)
+                resident(capped, producer, false);
+            for (int day = 0; day < 20; day++)
+                VirtualEconomyService.simulateDay(level, capped, ECONOMY_ONLY);
+            var cappedState = VirtualEconomySavedData.get(level).state(capped.getId().uuid());
+            for (var e : cappedState.virtualChest().entrySet()) {
+                h.assertTrue(e.getValue() <= ECONOMY_ONLY.maxItemStock(),
+                        "Simulated item " + e.getKey() + " must not exceed maxItemStock ("
+                                + ECONOMY_ONLY.maxItemStock() + "), got " + e.getValue());
+            }
+
+            // 2. When a village loads with both a PAID construction project and a large virtual surplus,
+            // VirtualEconomyRuntime hands off construction materials BEFORE draining surplus, and keeps
+            // reserved empty slots open for villager crafting, tax coins, and player trading.
+            var settings = new VirtualEconomyConfig.Settings(
+                    true, 100, 64, 14, 1.0, 1.0, 54, 25, 128, true, 2, 0.75, 72_000L);
+            var credit = paid(h, level, loaded, settings);
+            int creditSlots = 0;
+            for (var e : credit.reserved().entrySet())
+                creditSlots += (e.getValue() + 63) / 64;
+            VirtualEconomyService.seed(level, loaded, id(Items.WHEAT), 640);
+
+            int reservedSlots = reservedSlotsOf(level, loaded);
+            int keepEmpty = reservedSlots + creditSlots;
+            var emptyList = new ArrayList<int[]>();
+            var chestEntities = chests(level, loaded);
+            for (int c = 0; c < chestEntities.size(); c++)
+                for (int slot = 0; slot < chestEntities.get(c).getContainerSize(); slot++)
+                    if (chestEntities.get(c).getItem(slot).isEmpty())
+                        emptyList.add(new int[] {c, slot});
+            for (int i = keepEmpty; i < emptyList.size(); i++)
+                chestEntities.get(emptyList.get(i)[0]).setItem(emptyList.get(i)[1], new ItemStack(Items.STONE, 64));
+
+            loaded.setActive(true);
+            com.millenairekingdoms.virtualeconomy.VirtualEconomyRuntime.visit(
+                    level, loaded, VirtualEconomyService.today(level), settings);
+            h.assertTrue(loaded.getPendingProject() != null,
+                    "Construction handoff must succeed before surplus drain instead of being blocked by full chests");
+            h.assertTrue(emptySlotCount(level, loaded) == reservedSlots,
+                    "Surplus wheat must not consume the " + reservedSlots
+                            + " reserved empty trading slots, got empty=" + emptySlotCount(level, loaded));
+            h.assertTrue(VirtualEconomyService.virtualCount(level, loaded.getId().uuid(), id(Items.WHEAT)) == 640,
+                    "Surplus wheat remains safely buffered until unreserved slots open");
+            h.succeed();
+        } finally {
+            remove(level, capped);
+            remove(level, loaded);
+        }
+    }
+
     private static int physicalOf(RoyalShipmentSupport.Realm r, Village v) {
         return r.goods(v);
     }
@@ -808,17 +874,35 @@ public final class VirtualEconomyGameTests {
             out.put(id, physical(level, v, BuiltInRegistries.ITEM.get(id)));
         return out;
     }
-    /** Fills every empty slot but one with stone; returns the number of free slots left (1). */
-    private static int fillAllButOneSlot(ServerLevel level, Village v) {
+    /** Fills empty slots with stone leaving exactly 1 unreserved slot plus the configured free-slot reserve. */
+    private static int fillAllButOneUnreservedSlot(ServerLevel level, Village v) {
         var empty = new ArrayList<int[]>();
         var chests = chests(level, v);
-        for (int c = 0; c < chests.size(); c++)
+        int totalSlots = 0;
+        for (int c = 0; c < chests.size(); c++) {
+            totalSlots += chests.get(c).getContainerSize();
             for (int slot = 0; slot < chests.get(c).getContainerSize(); slot++)
                 if (chests.get(c).getItem(slot).isEmpty())
                     empty.add(new int[] {c, slot});
-        for (int i = 1; i < empty.size(); i++)
+        }
+        int keepEmpty = VirtualEconomyService.reservedFreeSlots(totalSlots, VirtualEconomyConfig.current()) + 1;
+        for (int i = keepEmpty; i < empty.size(); i++)
             chests.get(empty.get(i)[0]).setItem(empty.get(i)[1], new ItemStack(Items.STONE, 64));
-        return Math.min(1, empty.size());
+        return empty.size() >= keepEmpty ? 1 : 0;
+    }
+    private static int reservedSlotsOf(ServerLevel level, Village v) {
+        int totalSlots = 0;
+        for (var chest : chests(level, v))
+            totalSlots += chest.getContainerSize();
+        return VirtualEconomyService.reservedFreeSlots(totalSlots, VirtualEconomyConfig.current());
+    }
+    private static int emptySlotCount(ServerLevel level, Village v) {
+        int empty = 0;
+        for (var chest : chests(level, v))
+            for (int slot = 0; slot < chest.getContainerSize(); slot++)
+                if (chest.getItem(slot).isEmpty())
+                    empty++;
+        return empty;
     }
     private static void clearStone(ServerLevel level, Village v, int slots) {
         int cleared = 0;

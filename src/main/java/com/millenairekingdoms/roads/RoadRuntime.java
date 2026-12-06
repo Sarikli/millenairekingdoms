@@ -93,6 +93,7 @@ public final class RoadRuntime {
         ACTIVE_WORKERS.clear();
         REALIZING_LEVELS.clear();
         INITIAL_PLAYER_SYNC_DONE.clear();
+        RoadService.clearRuntime();
         if (server == null)
             return;
         for (ServerLevel level : server.getAllLevels()) {

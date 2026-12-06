@@ -15,6 +15,8 @@ public final class VirtualEconomyConfig {
     public static ModConfigSpec.DoubleValue PRODUCTION_SCALE;
     public static ModConfigSpec.DoubleValue CONSUMPTION_SCALE;
     public static ModConfigSpec.IntValue MAX_VIRTUAL_SLOTS;
+    public static ModConfigSpec.IntValue FREE_SLOT_RESERVE_PERCENT;
+    public static ModConfigSpec.IntValue MAX_ITEM_STOCK;
     public static ModConfigSpec.BooleanValue CONSTRUCTION;
     public static ModConfigSpec.IntValue CREDIT_DAYS;
     public static ModConfigSpec.DoubleValue MAX_TIME_SAVED;
@@ -29,9 +31,10 @@ public final class VirtualEconomyConfig {
      * @param maxTimeSaved     share of the native per-block action time saved at 100% credit (0 = no bonus)
      */
     public record Settings(boolean enabled, int interval, int maxPerStep, int maxCatchUpDays, double productionScale,
-            double consumptionScale, int maxVirtualSlots, boolean construction, int creditDays, double maxTimeSaved,
-            long handoffTimeoutTicks) {
-        public static final Settings DEFAULT = new Settings(true, 100, 8, 14, 1.0, 1.0, 1728, true, 4, 0.75, 72_000L);
+            double consumptionScale, int maxVirtualSlots, int freeSlotReservePercent, int maxItemStock,
+            boolean construction, int creditDays, double maxTimeSaved, long handoffTimeoutTicks) {
+        public static final Settings DEFAULT =
+                new Settings(true, 100, 8, 14, 1.0, 1.0, 54, 25, 128, true, 4, 0.75, 72_000L);
 
         public Settings {
             interval = Math.max(1, interval);
@@ -40,21 +43,31 @@ public final class VirtualEconomyConfig {
             productionScale = Math.clamp(productionScale, 0.0, 16.0);
             consumptionScale = Math.clamp(consumptionScale, 0.0, 16.0);
             maxVirtualSlots = Math.clamp(maxVirtualSlots, 0, 100_000);
+            freeSlotReservePercent = Math.clamp(freeSlotReservePercent, 0, 75);
+            maxItemStock = Math.clamp(maxItemStock, 16, 4096);
             creditDays = Math.clamp(creditDays, 1, 365);
             maxTimeSaved = Math.clamp(maxTimeSaved, 0.0, 0.95);
             handoffTimeoutTicks = Math.max(1, handoffTimeoutTicks);
         }
         public Settings withConstruction(boolean value) {
             return new Settings(enabled, interval, maxPerStep, maxCatchUpDays, productionScale, consumptionScale,
-                    maxVirtualSlots, value, creditDays, maxTimeSaved, handoffTimeoutTicks);
+                    maxVirtualSlots, freeSlotReservePercent, maxItemStock, value, creditDays, maxTimeSaved,
+                    handoffTimeoutTicks);
         }
         public Settings withCreditDays(int value) {
             return new Settings(enabled, interval, maxPerStep, maxCatchUpDays, productionScale, consumptionScale,
-                    maxVirtualSlots, construction, value, maxTimeSaved, handoffTimeoutTicks);
+                    maxVirtualSlots, freeSlotReservePercent, maxItemStock, construction, value, maxTimeSaved,
+                    handoffTimeoutTicks);
         }
         public Settings withMaxVirtualSlots(int value) {
             return new Settings(enabled, interval, maxPerStep, maxCatchUpDays, productionScale, consumptionScale,
-                    value, construction, creditDays, maxTimeSaved, handoffTimeoutTicks);
+                    value, freeSlotReservePercent, maxItemStock, construction, creditDays, maxTimeSaved,
+                    handoffTimeoutTicks);
+        }
+        public Settings withMaxItemStock(int value) {
+            return new Settings(enabled, interval, maxPerStep, maxCatchUpDays, productionScale, consumptionScale,
+                    maxVirtualSlots, freeSlotReservePercent, value, construction, creditDays, maxTimeSaved,
+                    handoffTimeoutTicks);
         }
     }
 
@@ -78,8 +91,16 @@ public final class VirtualEconomyConfig {
         CONSUMPTION_SCALE = b.comment("Multiplier on each living resident's daily requiredGoods upkeep.")
                                     .defineInRange("consumptionScale", 1.0, 0.0, 16.0);
         MAX_VIRTUAL_SLOTS =
-                b.comment("Hard ceiling on stack slots held virtually; the Town Hall chest slot count also caps it.")
-                        .defineInRange("maxVirtualSlots", 1728, 0, 100_000);
+                b.comment("Hard ceiling on stack slots held virtually; usable Town Hall chest slots also cap it.")
+                        .defineInRange("maxVirtualSlots", 54, 0, 100_000);
+        FREE_SLOT_RESERVE_PERCENT =
+                b.comment("Percentage of physical Town Hall chest slots kept empty during virtual buffer drain so",
+                         "villagers can deposit crafted goods, players can trade, and tax coins can fit.")
+                        .defineInRange("freeSlotReservePercent", 25, 0, 75);
+        MAX_ITEM_STOCK =
+                b.comment("Maximum units of any single ordinary item accumulated by simulated unloaded production",
+                         "(automatically raised when a pending village construction project requires more).")
+                        .defineInRange("maxItemStock", 128, 16, 4096);
         CONSTRUCTION = b.comment("Reserve materials for the next native project and build background credit.")
                                .define("construction", true);
         CREDIT_DAYS = b.comment("Unloaded days a paid project needs to reach 100% background credit.")
@@ -105,7 +126,8 @@ public final class VirtualEconomyConfig {
         if (ENABLED == null)
             return Settings.DEFAULT;
         return new Settings(ENABLED.get(), INTERVAL.get(), MAX_PER_STEP.get(), MAX_CATCH_UP_DAYS.get(),
-                PRODUCTION_SCALE.get(), CONSUMPTION_SCALE.get(), MAX_VIRTUAL_SLOTS.get(), CONSTRUCTION.get(),
+                PRODUCTION_SCALE.get(), CONSUMPTION_SCALE.get(), MAX_VIRTUAL_SLOTS.get(),
+                FREE_SLOT_RESERVE_PERCENT.get(), MAX_ITEM_STOCK.get(), CONSTRUCTION.get(),
                 CREDIT_DAYS.get(), MAX_TIME_SAVED.get(), HANDOFF_TIMEOUT_TICKS.get());
     }
 }

@@ -194,7 +194,7 @@ public final class VirtualEconomyService {
             }
             if (goods.isEmpty())
                 continue;
-            int perGood = (int) Math.floor(Math.max(4.0, 24.0 / goods.size()) * s.productionScale());
+            int perGood = (int) Math.floor(Math.max(2.0, 12.0 / goods.size()) * s.productionScale());
             if (perGood > 0) {
                 for (ResourceLocation id : goods)
                     out.merge(id, perGood, Integer::sum);
@@ -244,13 +244,24 @@ public final class VirtualEconomyService {
         return out;
     }
 
-    /** Stack slots the virtual buffer (plus locked credit) may occupy: the Town Hall chest slots, hard-capped. */
+    /** Empty physical chest slots kept free during background drain so villagers, coins, and player trades fit. */
+    public static int reservedFreeSlots(int totalSlots, VirtualEconomyConfig.Settings s) {
+        if (totalSlots <= 1 || s.freeSlotReservePercent() <= 0)
+            return 0;
+        int pct = (int) Math.ceil(totalSlots * (s.freeSlotReservePercent() / 100.0));
+        int minReserve = totalSlots >= 12 ? 6 : 1;
+        return Math.min(totalSlots - 1, Math.max(minReserve, pct));
+    }
+
+    /** Stack slots the virtual buffer (plus locked credit) may occupy: Town Hall chest slots minus reserved free slots. */
     public static int capacitySlots(Village village, VirtualEconomyConfig.Settings s) {
         var townhall = village.getTownhall();
         int chests = townhall == null || townhall.getInventory() == null
                 ? 0
                 : townhall.getInventory().getChestPositions().size();
-        return Math.min(s.maxVirtualSlots(), chests * CHEST_SLOTS);
+        int totalSlots = chests * CHEST_SLOTS;
+        int usableSlots = Math.max(0, totalSlots - reservedFreeSlots(totalSlots, s));
+        return Math.min(s.maxVirtualSlots(), usableSlots);
     }
 
     public static int slotsUsed(VillageState state) {
@@ -297,8 +308,24 @@ public final class VirtualEconomyService {
     public static DayResult simulateDay(ServerLevel level, Village village, VirtualEconomyConfig.Settings s) {
         var data = VirtualEconomySavedData.get(level);
         var state = data.stateOrCreate(village.getId().uuid());
-        var produced = dailyProduction(village, s);
-        produced.forEach(state::add);
+        if (s.construction() && state.credit() == null
+                && village.getPendingProject() == null && !VirtualGrowthAccess.nativeSlotBusy(village)
+                && !royalOrderActive(level, village.getId().uuid())) {
+            var chosen = choose(level, village);
+            if (chosen != null)
+                state.setCredit(chosen);
+        }
+        var rawProduced = dailyProduction(village, s);
+        var produced = new LinkedHashMap<ResourceLocation, Integer>();
+        rawProduced.forEach((item, amount) -> {
+            int ceiling = itemStockCeiling(state, item, s);
+            int room = Math.max(0, ceiling - state.count(item));
+            int added = Math.min(amount, room);
+            if (added > 0) {
+                state.add(item, added);
+                produced.put(item, added);
+            }
+        });
         var consumed = new LinkedHashMap<ResourceLocation, Integer>();
         dailyConsumption(village, s).forEach((item, amount) -> {
             int taken = state.remove(item, amount);
@@ -311,6 +338,27 @@ public final class VirtualEconomyService {
         data.setDirty();
         return new DayResult(produced, consumed, clamped,
                 state.credit() == null ? null : state.credit().stage());
+    }
+
+    private static int itemStockCeiling(VillageState state, ResourceLocation item, VirtualEconomyConfig.Settings s) {
+        int ceiling = s.maxItemStock();
+        var credit = state.credit();
+        if (credit != null && credit.stage() == CreditStage.RESERVING) {
+            var def = definition(credit);
+            if (def != null && def.requiredResources() != null) {
+                int exact = def.requiredResources().getOrDefault(item, 0);
+                ceiling = Math.max(ceiling, exact);
+                if (isLog(item)) {
+                    int anywood = 0;
+                    for (var e : def.requiredResources().entrySet()) {
+                        if (e.getValue() > 0 && AnywoodHelper.isAnywood(e.getKey()))
+                            anywood += e.getValue();
+                    }
+                    ceiling = Math.max(ceiling, anywood);
+                }
+            }
+        }
+        return ceiling;
     }
 
     /**
@@ -557,6 +605,10 @@ public final class VirtualEconomyService {
      * @return items moved into physical chests
      */
     public static int drain(ServerLevel level, Village village) {
+        return drain(level, village, VirtualEconomyConfig.current());
+    }
+
+    public static int drain(ServerLevel level, Village village, VirtualEconomyConfig.Settings settings) {
         var data = VirtualEconomySavedData.get(level);
         var state = data.state(village.getId().uuid());
         if (state == null || state.virtualChest().isEmpty())
@@ -564,6 +616,10 @@ public final class VirtualEconomyService {
         var chests = chests(level, village);
         if (chests == null)
             return 0;
+        int totalSlots = 0;
+        for (var chest : chests)
+            totalSlots += chest.getContainerSize();
+        int reserveEmpty = reservedFreeSlots(totalSlots, settings);
         int moved = 0;
         for (var entry : List.copyOf(state.virtualChest().entrySet())) {
             var item = BuiltInRegistries.ITEM.getOptional(entry.getKey()).orElse(null);
@@ -571,7 +627,7 @@ public final class VirtualEconomyService {
                 state.remove(entry.getKey(), entry.getValue()); // unknown item (removed mod): nothing to give
                 continue;
             }
-            int inserted = insert(chests, item, entry.getValue(), false);
+            int inserted = insert(chests, item, entry.getValue(), false, reserveEmpty);
             if (inserted > 0) {
                 state.remove(entry.getKey(), inserted);
                 moved += inserted;
@@ -748,10 +804,24 @@ public final class VirtualEconomyService {
 
     /** Merges into matching stacks first, then empty slots; returns how many were inserted. */
     static int insert(List<Container> chests, Item item, int amount, boolean simulated) {
+        return insert(chests, item, amount, simulated, 0);
+    }
+
+    static int insert(
+            List<Container> chests, Item item, int amount, boolean simulated, int minEmptySlotsToKeep) {
         int left = amount;
         var template = new ItemStack(item);
         int max = Math.min(template.getMaxStackSize(), 64);
+        int emptySlots = 0;
+        if (minEmptySlotsToKeep > 0) {
+            for (var chest : chests)
+                for (int slot = 0; slot < chest.getContainerSize(); slot++)
+                    if (chest.getItem(slot).isEmpty())
+                        emptySlots++;
+        }
         for (int pass = 0; pass < 2 && left > 0; pass++) {
+            if (pass == 1 && minEmptySlotsToKeep > 0 && emptySlots <= minEmptySlotsToKeep)
+                break;
             for (var chest : chests) {
                 boolean changed = false;
                 for (int slot = 0; slot < chest.getContainerSize() && left > 0; slot++) {
@@ -763,14 +833,19 @@ public final class VirtualEconomyService {
                         left -= add;
                         changed = true;
                     } else if (pass == 1 && current.isEmpty()) {
+                        if (minEmptySlotsToKeep > 0 && emptySlots <= minEmptySlotsToKeep)
+                            break;
                         int add = Math.min(left, Math.min(max, chest.getMaxStackSize()));
                         chest.setItem(slot, template.copyWithCount(add));
                         left -= add;
+                        emptySlots--;
                         changed = true;
                     }
                 }
                 if (changed && !simulated)
                     chest.setChanged();
+                if (pass == 1 && minEmptySlotsToKeep > 0 && emptySlots <= minEmptySlotsToKeep)
+                    break;
             }
         }
         return amount - left;

@@ -211,4 +211,46 @@ public final class GuiGameTests {
             remove(h, capital, member, duplicate);
         }
     }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void diplomacyJoinSelectorTracksViewedAndSelectedKingdom(GameTestHelper h) throws Exception {
+        var capA = AutonomySupport.village(h, 1, 1, "Alpha Capital");
+        var capB = AutonomySupport.village(h, 5, 1, "Vathypetro Capital");
+        var playerVillage = AutonomySupport.village(h, 1, 5, "Player Bene");
+        try {
+            var level = h.getLevel();
+            var d = KingdomSavedData.get(level);
+            var kA = d.create("Kingdom of Chakdida " + UUID.randomUUID().toString().substring(0, 4), id(capA));
+            var kB = d.create("Kingdom of Vathypetro " + UUID.randomUUID().toString().substring(0, 4), id(capB));
+
+            var owner = Stage5Support.player(h, "CodyTest", playerVillage);
+            playerVillage.setOwner(owner.getUUID(), "CodyTest");
+
+            // Initial build focuses alphabetically first kingdom (Chakdida), then VIEW switches focus to Vathypetro.
+            var initial = KingdomScreens.build(owner);
+            var nearbyInitial = initial.getCompound("nearby").getList("kingdoms", Tag.TAG_COMPOUND);
+            h.assertTrue(nearbyInitial.size() >= 2, "Nearby independent village must list living kingdoms");
+            UUID initialChoice = KingdomScreens.resolveJoinKingdomId(
+                    nearbyInitial, null, null, initial.getUUID("focus"));
+            h.assertTrue(kA.id().equals(initialChoice), "Initial join target defaults to initial focused kingdom");
+
+            guestTick(owner);
+            KingdomActions.handle(owner, KingdomActionPayload.of("VIEW", kB.id()));
+            var switched = KingdomScreens.build(owner);
+            h.assertTrue(kB.id().equals(switched.getUUID("focus")), "VIEW action switches focused kingdom to Vathypetro");
+
+            // Both viewing Vathypetro (focus change resets joinKingdom -> kB) and clicking kB in Known kingdoms
+            // (selectedKingdom = kB) must resolve the join target to kB instead of staying stuck on kA.
+            var nearbySwitched = switched.getCompound("nearby").getList("kingdoms", Tag.TAG_COMPOUND);
+            UUID afterView = KingdomScreens.resolveJoinKingdomId(
+                    nearbySwitched, switched.getUUID("focus"), switched.getUUID("focus"), switched.getUUID("focus"));
+            UUID afterListSelect = KingdomScreens.resolveJoinKingdomId(nearbySwitched, null, kB.id(), kA.id());
+            h.assertTrue(kB.id().equals(afterView) && kB.id().equals(afterListSelect),
+                    "Join selector must target Vathypetro when viewed or selected in Known kingdoms");
+            KingdomScreens.forget(owner.getUUID());
+            h.succeed();
+        } finally {
+            remove(h, capA, capB, playerVillage);
+        }
+    }
 }

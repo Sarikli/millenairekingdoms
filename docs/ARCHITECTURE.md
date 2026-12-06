@@ -1,6 +1,6 @@
 # Current architecture and safe modification guide
 
-Applies to 1.2.4, based on original Millénaire 9.1.1 / Minecraft 1.21.1 / NeoForge 21.1.259 / Java 21.
+Applies to 1.2.5, based on original Millénaire 9.1.1 / Minecraft 1.21.1 / NeoForge 21.1.259 / Java 21.
 
 ## Authority and boundaries
 

@@ -63,9 +63,20 @@ public final class KingdomScreen extends Screen {
     KingdomScreen(CompoundTag view) {
         super(Component.translatable("millenairekingdoms.gui.title"));
         this.view = view;
+        if (view.hasUUID("focus")) {
+            UUID focus = view.getUUID("focus");
+            this.selectedKingdom = focus;
+            this.joinKingdom = focus;
+        }
     }
 
     void update(CompoundTag next) {
+        if (next.hasUUID("focus")
+                && (!view.hasUUID("focus") || !view.getUUID("focus").equals(next.getUUID("focus")))) {
+            UUID nextFocus = next.getUUID("focus");
+            selectedKingdom = nextFocus;
+            joinKingdom = nextFocus;
+        }
         if (amountBox != null)
             amount = amountBox.getValue();
         if (nameBox != null)
@@ -548,6 +559,7 @@ public final class KingdomScreen extends Screen {
                                                                            : TEXT;
             kingdoms.add(row, color, id.equals(selectedKingdom), () -> {
                 selectedKingdom = id;
+                joinKingdom = id;
                 rebuildWidgets();
             });
         }
@@ -601,17 +613,23 @@ public final class KingdomScreen extends Screen {
                 w, TEXT, 2);
         ListTag kingdoms = v.getList("kingdoms", Tag.TAG_COMPOUND);
         if ((owner.isEmpty() || v.getBoolean("own")) && !kingdoms.isEmpty()) {
+            UUID resolved = com.millenairekingdoms.gui.KingdomScreens.resolveJoinKingdomId(
+                    kingdoms, joinKingdom, selectedKingdom, view.hasUUID("focus") ? view.getUUID("focus") : null);
             int index = 0;
             for (int i = 0; i < kingdoms.size(); i++)
-                if (kingdoms.getCompound(i).getUUID("id").equals(joinKingdom))
+                if (kingdoms.getCompound(i).getUUID("id").equals(resolved))
                     index = i;
             CompoundTag k = kingdoms.getCompound(index);
             joinKingdom = k.getUUID("id");
             int next = (index + 1) % kingdoms.size();
-            button(x, y, w, t("join_choice", k.getString("name"), k.getInt("relation")), b -> {
+            Component choiceLabel = t("join_choice", k.getString("name"), k.getInt("relation"));
+            Button choiceBtn = Button.builder(choiceLabel, b -> {
                 joinKingdom = kingdoms.getCompound(next).getUUID("id");
                 rebuildWidgets();
-            }, kingdoms.size() > 1, null);
+            }).bounds(x, y, w, 16).build();
+            choiceBtn.active = kingdoms.size() > 1;
+            choiceBtn.setTooltip(Tooltip.create(choiceLabel));
+            addRenderableWidget(choiceBtn);
             y += 20;
             UUID chosen = joinKingdom;
             button(x, y, w, t("join"), b -> send(KingdomActionPayload.of("JOIN", chosen)), true, t("join_hint"));

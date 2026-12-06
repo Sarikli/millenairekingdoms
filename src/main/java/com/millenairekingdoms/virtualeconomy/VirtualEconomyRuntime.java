@@ -85,14 +85,15 @@ public final class VirtualEconomyRuntime {
         return count;
     }
 
-    static void visit(ServerLevel level, Village village, long today, VirtualEconomyConfig.Settings settings) {
+    /** Visits one village for the current day; also called directly by tests to avoid disturbing other villages. */
+    public static void visit(ServerLevel level, Village village, long today, VirtualEconomyConfig.Settings settings) {
         if (VirtualEconomyService.isUnloaded(level, village)) {
             VirtualEconomyService.catchUp(level, village, today, settings);
             return;
         }
         VirtualEconomyService.markLoaded(level, village, today);
-        VirtualEconomyService.drain(level, village);
         VirtualEconomyService.handoff(level, village, settings);
+        VirtualEconomyService.drain(level, village, settings);
         VirtualEconomyService.expireBoosts(level, village);
     }
 

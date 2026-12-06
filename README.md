@@ -1,7 +1,7 @@
 # Millénaire Kingdoms
 
-> **1.2.4 — By Royal Decree.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.2.4) · [changelog](CHANGELOG.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
-> Adds kingdom-wide Royal Roads with organic terrain shaping and reusable multi-arch river bridges, hybrid physical caravans and bannered marching armies (including individual player banditry), player-selectable By Player / Automatic raid mode, chunk-free virtual economy simulation for unloaded villages, and Millénaire 9.1.1 compatibility.
+> **1.2.5 - By Royal Decree.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.2.5) · [changelog](CHANGELOG.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
+> Fixes daily Royal Roads route-planning lag/timeouts on large kingdoms, syncs the Diplomacy tab's village-join kingdom selector with the viewed/selected kingdom, and prevents Virtual Economy surplus from overfilling Town Hall chests.
 
 A medieval kingdom layer for [Millénaire](https://millenaire.org) villages: NPC kingdoms with their own capitals,
 player rulers, diplomacy, war and peace, conquest through native raids and persistent unattended strategic engagements, daily taxes paid into a capital
@@ -13,16 +13,16 @@ Addon generation hooks use original building plans to complete natural capitals;
 
 | | |
 |---|---|
-| Stable version | 1.2.4 — By Royal Decree |
+| Stable version | 1.2.5 - By Royal Decree |
 | Minecraft | 1.21.1 |
 | Loader | NeoForge 21.1.259 |
 | Required dependency | Millénaire 9.1.1 |
 | Java | 21 |
 | Mod ID | `millenairekingdoms` |
-| Network protocol | 12 (matching 1.2.4 client and server required) |
+| Network protocol | 12 (compatible with 1.2.4 / 1.2.5) |
 | Languages | All 26 original Millénaire locales; new translations are AI/machine-assisted drafts pending native review |
 
-See the [release notes](releases/1.2.4/RELEASE_NOTES.md), [changelog](CHANGELOG.md) and [architecture guide](docs/ARCHITECTURE.md).
+See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.md) and [architecture guide](docs/ARCHITECTURE.md).
 
 ## Features
 

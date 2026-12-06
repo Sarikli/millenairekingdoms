@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.5 - 2026-12-03 - By Royal Decree
+
+- **Royal Roads daily performance & timeout fix (`RoadService`, `RoadPlanner`):**
+  - Fixed multi-second server freezes and multiplayer disconnects at the start of a new Minecraft day when large NPC kingdoms evaluated road links.
+  - `RoadService` now verifies loaded capital treasury availability and minimum straight-line stipend affordability before scanning village endpoints or invoking A* route planning, caps daily NPC route plans (`1` per kingdom, `2` per dimension), and caches blocked (`30` days) or transiently unpayable (`3` days) village pairs instead of repeating failed searches every day.
+  - Optimized `RoadPlanner` by memoizing `QuartPos` biome lookups, eliminating redundant `OCEAN_FLOOR_WG` density scans on dry columns above sea level, reusing grid-vertex heights instead of off-grid midpoints on normal terrain, skipping duplicate A* fallback passes when endpoints are separated by open ocean, and tightening `MAX_ASTAR_EXPANSIONS` to `4096`.
+- **Straight bridges & strict village boundary exclusion (`RoadPlanner`, `RoadPlacer`, `RoadService`, `VillageFootprint`):**
+  - Bridges no longer curve, bend, or turn sideways mid-span: water and river crossings are excluded from organic lateral bending and Catmull-Rom spline smoothing, straightened onto a constant cardinal axis (with 45-degree constant-step fallback when shores require it) across the entire span and shore abutments, and locally straightened at chunk-load time when dry-planned roads encounter unexpected ponds or streams.
+  - Royal Roads no longer enter or cut across village boundaries: `VillageFootprint` now builds a solid gapless territory box per village (closing the wide spaces between border posts, enclosing all buildings and internal paths, and enforcing `VillageType.radius()` for unwalled villages), while `RoadPlanner` treats village boundaries as a strict hard barrier rather than a soft cost penalty.
+- **Diplomacy join-selector sync (`KingdomScreen`, `KingdomScreens`):**
+  - Fixed the Diplomacy tab's `Join:` selector staying stuck on the alphabetically first kingdom instead of tracking the kingdom selected in `Known kingdoms` or opened via `View kingdom`, and added a hover tooltip showing the full kingdom name and relation when truncated.
+- **Virtual Economy chest capacity & handoff priority (`VirtualEconomyService`, `VirtualEconomyRuntime`, `VirtualEconomyConfig`):**
+  - Fixed unloaded village virtual buffers overfilling physical Town Hall chests on load and blocking villager crafting, player trading, tax coin delivery, and construction handoffs.
+  - `VirtualEconomyRuntime` now hands off paid construction materials (`handoff`) before draining general surplus (`drain`).
+  - Added a reserved empty-slot margin (`freeSlotReservePercent = 25`, minimum `6` slots on full chests) respected by both `capacitySlots` and physical `drain` (while still merging into partial stacks), lowered default `maxVirtualSlots` to `54`, capped simulated per-item production at `maxItemStock = 128` (automatically raised for active project requirements), and moderated resident-fallback production rates.
+- **Compatibility:**
+  - Fully save-compatible and network-compatible (`KingdomNetwork` protocol `12`) with `1.2.4` worlds.
+
 ## 1.2.4 — 2026-11-20 — By Royal Decree
 
 - **Millénaire 9.1.1 compatibility & natural capital worldgen (`SiteHunterMixin`):**

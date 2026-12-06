@@ -470,6 +470,25 @@ public final class KingdomScreens {
         return e;
     }
 
+    /**
+     * Resolves which kingdom ID the Diplomacy tab's "Join:" selector should target, preferring an explicit join choice,
+     * then the selected row in Known kingdoms, then the currently viewed kingdom, falling back to the first option.
+     */
+    public static UUID resolveJoinKingdomId(
+            ListTag kingdoms, UUID joinKingdom, UUID selectedKingdom, UUID focusKingdom) {
+        if (kingdoms == null || kingdoms.isEmpty())
+            return null;
+        for (UUID candidate : new UUID[] {joinKingdom, selectedKingdom, focusKingdom}) {
+            if (candidate == null)
+                continue;
+            for (int i = 0; i < kingdoms.size(); i++) {
+                if (candidate.equals(kingdoms.getCompound(i).getUUID("id")))
+                    return candidate;
+            }
+        }
+        return kingdoms.getCompound(0).getUUID("id");
+    }
+
     private static boolean proper(Village v) {
         var type = ModCultures.getVillageType(v.getVillageTypeId());
         return type != null && !type.loneBuilding() && v.getTownhall() != null;

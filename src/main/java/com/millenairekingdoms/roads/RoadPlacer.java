@@ -579,6 +579,16 @@ public final class RoadPlacer {
             return placed;
         }
 
+        if (alreadyBridgeCount == 0 && !isConstantStepDirection(steps, spanStart, spanEnd)) {
+            Integer straightened = tryRealizeStraightenedLocalBridge(level, segment, steps, spanStart, spanEnd,
+                    avgWaterY, deckBaseY, maxDepth, spanIsSwamp, spanIsRiver, baseStyle, villages, colCache,
+                    coreStepCoords, newlyPlacedDryY, cfg);
+            if (straightened != null) {
+                segment.markStepsRealized(spanStart, spanEnd);
+                return straightened;
+            }
+        }
+
         int placed = 0;
         // Realize the 2 bank abutment steps on both ends so land road transitions smoothly onto the bridge deck.
         for (int idx = spanStart; idx < wStart; idx++) {
@@ -599,6 +609,208 @@ public final class RoadPlacer {
         }
         segment.markStepsRealized(spanStart, spanEnd);
         return placed;
+    }
+
+    private static boolean isConstantStepDirection(List<Waypoint> steps, int from, int to) {
+        if (to - from < 2)
+            return true;
+        int dx0 = steps.get(from + 1).x() - steps.get(from).x();
+        int dz0 = steps.get(from + 1).z() - steps.get(from).z();
+        for (int i = from + 1; i < to; i++) {
+            if (steps.get(i + 1).x() - steps.get(i).x() != dx0
+                    || steps.get(i + 1).z() - steps.get(i).z() != dz0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * When a dry-planned curved road encounters an unexpected local pond/stream at chunk-load time, straightens
+     * the bridge span onto a constant cardinal axis and absorbs the lateral offset on the dry bank.
+     */
+    private static Integer tryRealizeStraightenedLocalBridge(ServerLevel level, RoadSegment segment,
+            List<Waypoint> steps, int spanStart, int spanEnd, int fallbackWaterY, int fallbackDeckY,
+            int fallbackMaxDepth, boolean spanIsSwamp, boolean spanIsRiver, RoadStyle baseStyle,
+            Collection<Village> villages, Map<Long, ColumnInfo> colCache, Set<Long> coreStepCoords,
+            Map<Long, Integer> newlyPlacedDryY, RoadConfig.Settings cfg) {
+        Waypoint pStart = steps.get(spanStart);
+        Waypoint pEnd = steps.get(spanEnd);
+        int rawDx = pEnd.x() - pStart.x();
+        int rawDz = pEnd.z() - pStart.z();
+        boolean xPrimary = Math.abs(rawDx) >= Math.abs(rawDz);
+        boolean[] axes = (rawDx != 0 && rawDz != 0)
+                ? new boolean[] { xPrimary, !xPrimary }
+                : new boolean[] { xPrimary };
+
+        for (boolean alongX : axes) {
+            int a0 = alongX ? pStart.x() : pStart.z();
+            int a1 = alongX ? pEnd.x() : pEnd.z();
+            if (Math.abs(a1 - a0) < 3)
+                continue;
+            int latStart = alongX ? pStart.z() : pStart.x();
+            int latEnd = alongX ? pEnd.z() : pEnd.x();
+            for (boolean lockStartLat : new boolean[] { true, false }) {
+                int lat = lockStartLat ? latStart : latEnd;
+                Waypoint bridgeA = alongX ? new Waypoint(a0, lat) : new Waypoint(lat, a0);
+                Waypoint bridgeB = alongX ? new Waypoint(a1, lat) : new Waypoint(lat, a1);
+                List<Waypoint> straight = RoadPlanner.rasterize8Connected(List.of(bridgeA, bridgeB));
+                List<Waypoint> dryJog = lockStartLat
+                        ? RoadPlanner.rasterize8Connected(List.of(bridgeB, pEnd))
+                        : RoadPlanner.rasterize8Connected(List.of(pStart, bridgeA));
+
+                if (!areAllDryLoadedAndClear(level, dryJog, baseStyle, villages, colCache))
+                    continue;
+                int localWStart = -1;
+                int localWEnd = -1;
+                int maxDepth = fallbackMaxDepth;
+                int sumWaterY = 0;
+                int waterCount = 0;
+                boolean ok = true;
+                for (int k = 0; k < straight.size(); k++) {
+                    Waypoint sw = straight.get(k);
+                    if (!isStepNeighborhoodLoaded(level, sw.x(), sw.z())) {
+                        ok = false;
+                        break;
+                    }
+                    ColumnInfo ci = inspectColumn(level, colCache, sw.x(), sw.z(), baseStyle, villages);
+                    if (ci == null || ci.ocean() || ci.lava()) {
+                        ok = false;
+                        break;
+                    }
+                    if (ci.water()) {
+                        if (localWStart < 0)
+                            localWStart = k;
+                        localWEnd = k;
+                        maxDepth = Math.max(maxDepth, ci.waterDepth());
+                        if (ci.waterY() != Integer.MIN_VALUE) {
+                            sumWaterY += ci.waterY();
+                            waterCount++;
+                        }
+                    }
+                }
+                if (!ok)
+                    continue;
+                if (waterCount == 0) {
+                    // The straightened cardinal line bypasses the pond completely on dry land!
+                    int placed = paveAuxiliaryDryWalk(level, segment, straight, baseStyle, villages, colCache,
+                            coreStepCoords, newlyPlacedDryY);
+                    placed += paveAuxiliaryDryWalk(level, segment, dryJog, baseStyle, villages, colCache,
+                            coreStepCoords, newlyPlacedDryY);
+                    fillMappedRealizedY(level, segment, steps, spanStart, spanEnd, fallbackDeckY - 1, baseStyle,
+                            villages, colCache);
+                    return placed;
+                }
+                if (localWStart < 1 || localWEnd >= straight.size() - 1)
+                    continue;
+                int spanW = localWEnd - localWStart + 1;
+                if (spanW > cfg.maxBridgeWidth())
+                    continue;
+
+                int avgWY = Math.round((float) sumWaterY / waterCount);
+                int deckY = avgWY + 1;
+                RoadSegment localSeg = new RoadSegment(segment.id(), segment.kingdomId(), segment.villageA(),
+                        segment.villageB(), segment.cultureId(), segment.villageTypeId(),
+                        straight, straight.size(), straight.size(), segment.status(), 0L, 0L, 0L);
+                Set<Long> localCore = new HashSet<>(coreStepCoords);
+                for (Waypoint sw : straight)
+                    localCore.add(pack(sw.x(), sw.z()));
+                for (Waypoint jw : dryJog)
+                    localCore.add(pack(jw.x(), jw.z()));
+
+                int placed = 0;
+                for (int idx = Math.max(0, localWStart - 2); idx < localWStart; idx++) {
+                    placed += realizeBankAbutmentStep(level, localSeg, straight, idx, localWStart - idx, deckY,
+                            baseStyle, villages, colCache, localCore, newlyPlacedDryY);
+                }
+                for (int idx = localWEnd + 1; idx <= Math.min(straight.size() - 1, localWEnd + 2); idx++) {
+                    placed += realizeBankAbutmentStep(level, localSeg, straight, idx, idx - localWEnd, deckY,
+                            baseStyle, villages, colCache, localCore, newlyPlacedDryY);
+                }
+                for (int idx = 0; idx < Math.max(0, localWStart - 2); idx++) {
+                    ColumnInfo ci = inspectColumn(level, colCache, straight.get(idx).x(), straight.get(idx).z(),
+                            baseStyle, villages);
+                    if (ci != null && !ci.water()) {
+                        placed += realizeDryStep(level, localSeg, straight, idx, ci.groundY(), baseStyle,
+                                villages, colCache, localCore, newlyPlacedDryY);
+                    }
+                }
+                for (int idx = Math.min(straight.size() - 1, localWEnd + 2) + 1; idx < straight.size(); idx++) {
+                    ColumnInfo ci = inspectColumn(level, colCache, straight.get(idx).x(), straight.get(idx).z(),
+                            baseStyle, villages);
+                    if (ci != null && !ci.water()) {
+                        placed += realizeDryStep(level, localSeg, straight, idx, ci.groundY(), baseStyle,
+                                villages, colCache, localCore, newlyPlacedDryY);
+                    }
+                }
+
+                if (spanIsSwamp && maxDepth <= 2 && !spanIsRiver) {
+                    placed += realizeSwampCauseway(level, localSeg, straight, localWStart, localWEnd, avgWY,
+                            baseStyle, villages, colCache);
+                } else if (spanW <= 5 || (maxDepth <= 1 && !spanIsRiver)) {
+                    placed += realizeStoneCauseway(level, localSeg, straight, localWStart, localWEnd, avgWY,
+                            baseStyle, villages, colCache);
+                } else {
+                    placed += realizeArchedBridge(level, localSeg, straight, localWStart, localWEnd, avgWY,
+                            baseStyle, villages, colCache);
+                }
+
+                placed += paveAuxiliaryDryWalk(level, segment, dryJog, baseStyle, villages, colCache,
+                        localCore, newlyPlacedDryY);
+                fillMappedRealizedY(level, segment, steps, spanStart, spanEnd, deckY, baseStyle, villages, colCache);
+                return placed;
+            }
+        }
+        return null;
+    }
+
+    private static boolean areAllDryLoadedAndClear(ServerLevel level, List<Waypoint> walk, RoadStyle baseStyle,
+            Collection<Village> villages, Map<Long, ColumnInfo> colCache) {
+        for (Waypoint w : walk) {
+            if (!isStepNeighborhoodLoaded(level, w.x(), w.z()))
+                return false;
+            ColumnInfo ci = inspectColumn(level, colCache, w.x(), w.z(), baseStyle, villages);
+            if (ci == null || ci.ocean() || ci.lava() || ci.water() || ci.protectedCol())
+                return false;
+        }
+        return true;
+    }
+
+    private static int paveAuxiliaryDryWalk(ServerLevel level, RoadSegment owner, List<Waypoint> walk,
+            RoadStyle baseStyle, Collection<Village> villages, Map<Long, ColumnInfo> colCache,
+            Set<Long> coreStepCoords, Map<Long, Integer> newlyPlacedDryY) {
+        if (walk.size() <= 1)
+            return 0;
+        RoadSegment aux = new RoadSegment(owner.id(), owner.kingdomId(), owner.villageA(), owner.villageB(),
+                owner.cultureId(), owner.villageTypeId(), walk, walk.size(), walk.size(), owner.status(), 0L, 0L, 0L);
+        int placed = 0;
+        List<Integer> dryIdxs = new ArrayList<>(walk.size());
+        for (int i = 0; i < walk.size(); i++) {
+            Waypoint w = walk.get(i);
+            ColumnInfo ci = inspectColumn(level, colCache, w.x(), w.z(), baseStyle, villages);
+            if (ci == null || ci.water() || ci.ocean() || ci.lava())
+                continue;
+            int targetY = computeClampedDryStepY(level, aux, walk, i, ci.groundY(), baseStyle, villages, colCache);
+            placed += realizeDryStep(level, aux, walk, i, targetY, baseStyle, villages, colCache,
+                    coreStepCoords, newlyPlacedDryY);
+            aux.setRealizedY(i, targetY);
+            dryIdxs.add(i);
+        }
+        if (!dryIdxs.isEmpty()) {
+            placeAlongRoadTransitionSlabs(level, aux, walk, dryIdxs, baseStyle, villages);
+        }
+        return placed;
+    }
+
+    private static void fillMappedRealizedY(ServerLevel level, RoadSegment segment, List<Waypoint> steps,
+            int spanStart, int spanEnd, int bridgeDeckY, RoadStyle baseStyle, Collection<Village> villages,
+            Map<Long, ColumnInfo> colCache) {
+        for (int idx = spanStart; idx <= spanEnd; idx++) {
+            Waypoint wp = steps.get(idx);
+            ColumnInfo ci = inspectColumn(level, colCache, wp.x(), wp.z(), baseStyle, villages);
+            int y = (ci != null && !ci.water()) ? ci.groundY() : bridgeDeckY;
+            segment.setRealizedY(idx, y);
+        }
     }
 
     private static int realizeBankAbutmentStep(ServerLevel level, RoadSegment segment, List<Waypoint> steps,

@@ -140,13 +140,16 @@ public final class RoadGameTests {
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 400)
     public static void physicalRealizationPlacesCulturalRoadAndProtectsFarmsChestsBuildings(GameTestHelper h) {
         ServerLevel level = h.getLevel();
-        BlockPos origin = h.absolutePos(new BlockPos(2, 2, 2));
-        // Prepare flat terrain Strip (24 blocks long along +X) with a water span and protected objects.
-        for (int dx = 0; dx < 24; dx++) {
-            for (int dz = -2; dz <= 2; dz++) {
+        BlockPos origin = new BlockPos(910_000, -54, 910_000);
+        // Prepare isolated flat terrain strip (24 blocks long along +X) away from neighboring GameTest structure blocks.
+        for (int dx = -3; dx <= 26; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
                 BlockPos ground = origin.offset(dx, 0, dz);
+                level.getChunkAt(ground);
+                for (int dy = -4; dy < 0; dy++)
+                    level.setBlockAndUpdate(ground.offset(0, dy, 0), Blocks.STONE.defaultBlockState());
                 level.setBlockAndUpdate(ground, Blocks.GRASS_BLOCK.defaultBlockState());
-                for (int dy = 1; dy <= 4; dy++)
+                for (int dy = 1; dy <= 6; dy++)
                     level.setBlockAndUpdate(ground.above(dy), Blocks.AIR.defaultBlockState());
             }
         }
@@ -1477,5 +1480,270 @@ public final class RoadGameTests {
             }
         }
         h.succeed();
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 400)
+    public static void npcDailyStepSkipsUnloadedOrPoorTreasuryAndCachesBlockedRoutesFast(GameTestHelper h) {
+        try (var f = RoyalShipmentSupport.realm(h, "road-npc-budget-guard")) {
+            ServerLevel level = f.level();
+            RoadService.clearRuntime();
+            KingdomSavedData data = KingdomSavedData.get(level);
+            RoadSavedData roads = RoadSavedData.get(level);
+            long day = Math.max(roads.lastProcessedDay() + 1L, Math.max(20L, data.day() + 20L));
+
+            // Clear f.kingdom() treasury upfront so it does not independently plan during Part 1.
+            f.activate(true);
+            var capChest = f.chest(f.capital());
+            for (int slot = 0; slot < capChest.getContainerSize(); slot++)
+                capChest.setItem(slot, ItemStack.EMPTY);
+            capChest.setChanged();
+
+            // 1. Unloaded capital chunk (!level.isLoaded) AND loaded broke capital -> zero A* planner calls.
+            Village farCap = unloadedVillageRecord(level, "Unloaded Cap", new BlockPos(2_620_000, -50, 2_620_000));
+            Village farMember = unloadedVillageRecord(level, "Unloaded Mem", new BlockPos(2_620_160, -50, 2_620_000));
+            try {
+                var farK = data.create("Unloaded Road Realm " + UUID.randomUUID().toString().substring(0, 6),
+                        farCap.getId().uuid());
+                data.attach(farK.id(), farMember.getId().uuid());
+                h.assertTrue(!com.millenairekingdoms.economy.TreasuryService.loaded(level, farK),
+                        "Far capital chunk must be genuinely unloaded");
+                long beforeUnloaded = RoadPlanner.planCallCount();
+                RoadService.dailyStep(level, data, day);
+                h.assertTrue(RoadPlanner.planCallCount() == beforeUnloaded
+                                && roads.activeSegment(farK.id()) == null
+                                && roads.activeSegment(f.kingdom()) == null,
+                        "Unloaded or empty NPC capital treasury must skip A* route planning completely");
+            } finally {
+                var mgr = VillageSavedData.get(level).getVillageManager();
+                mgr.removeVillage(farCap.getId());
+                mgr.removeVillage(farMember.getId());
+            }
+
+            // 2. Loaded capital with 1 bronze denier (below reserve + stipend) -> zero A* planner calls.
+            capChest.setItem(0, new ItemStack(org.millenaire.item.ModItems.DENIER.get(), 1));
+            capChest.setChanged();
+            long beforeBroke = RoadPlanner.planCallCount();
+            RoadService.dailyStep(level, data, day + 1L);
+            h.assertTrue(RoadPlanner.planCallCount() == beforeBroke && roads.activeSegment(f.kingdom()) == null,
+                    "Insufficient NPC treasury must skip A* route planning before terrain search");
+
+            // 3. Every chest slot in the capital holds 1 gold coin (4096d): spending a small stipend needs 2 slots
+            // (silver + bronze change) where only 1 slot opens, so payNpc fails after 1 A* plan and cools down the pair.
+            for (var pos : f.capital().getTownhall().getInventory().getChestPositions()) {
+                var c = (ChestBlockEntity) level.getBlockEntity(pos);
+                for (int slot = 0; slot < c.getContainerSize(); slot++)
+                    c.setItem(slot, new ItemStack(org.millenaire.item.ModItems.DENIER_OR.get(), 1));
+                c.setChanged();
+            }
+            // Connect source already so only 1 unconnected member (target) remains, isolating the exact pair cooldown.
+            roads.addSegment(new RoadSegment(UUID.randomUUID(), f.kingdom(), f.capital().getId().uuid(),
+                    f.source().getId().uuid(), "millenaire:byzantines", f.capital().getVillageTypeId().toString(),
+                    List.of(new Waypoint(f.capital().getCenter().getX(), f.capital().getCenter().getZ()),
+                            new Waypoint(f.source().getCenter().getX(), f.source().getCenter().getZ())),
+                    100, 100, Status.COMPLETED, 0L, day, level.getGameTime()));
+
+            long beforeBlocked = RoadPlanner.planCallCount();
+            RoadService.dailyStep(level, data, day + 3L);
+            long afterFirstTry = RoadPlanner.planCallCount();
+            long firstCalls = afterFirstTry - beforeBlocked;
+            boolean started = roads.activeSegment(f.kingdom()) != null;
+            h.assertTrue(firstCalls <= 2,
+                    "A funded NPC kingdom plans at most the bounded daily route budget, got " + firstCalls
+                            + " A* plans");
+
+            // Whether the order was accepted (road active) or refused (pair on cooldown), later days must not
+            // repeat the expensive terrain search for the same pair.
+            RoadService.dailyStep(level, data, day + 4L);
+            RoadService.dailyStep(level, data, day + 5L);
+            h.assertTrue(RoadPlanner.planCallCount() == afterFirstTry,
+                    "No repeated A* planning on later days (started=" + started + ", firstCalls=" + firstCalls
+                            + ", total=" + (RoadPlanner.planCallCount() - beforeBlocked) + ")");
+            RoadService.clearRuntime();
+            h.succeed();
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", batch = "road_straight_boundary", timeoutTicks = 400)
+    public static void bridgesStayRulerStraightAndRoadsNeverEnterVillageBoundaries(GameTestHelper h) {
+        try (var f = RoyalShipmentSupport.realm(h, "straight-bridge-village-border")) {
+            ServerLevel level = f.level();
+            var biomeRegistry = level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
+            var plains = biomeRegistry.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
+            RoadConfig.Settings cfg = RoadConfig.current();
+
+            // 1. Angled overland route crossing a 25-block wide river must cross on a 100% straight cardinal bridge
+            // (constant (dx, dz) with zero curves, turns, or Bresenham zigzags across the water + bank abutments).
+            RoadPlanner.HeightQuery angledRiver = new RoadPlanner.HeightQuery() {
+                @Override
+                public int heightAt(int x, int z) {
+                    return 64;
+                }
+
+                @Override
+                public int waterDepthAt(int x, int z) {
+                    return (x >= 88 && x <= 112) ? 4 : 0;
+                }
+            };
+            RoadPlanner.PlanResult riverPlan = RoadPlanner.plan(
+                    new BlockPos(0, 64, 0), new BlockPos(208, 64, 36), cfg, (x, z) -> plains, angledRiver);
+            h.assertTrue(riverPlan.ok(), "Angled overland route across river must succeed");
+            List<Waypoint> rSteps = riverPlan.waypoints();
+            int firstWet = -1;
+            int lastWet = -1;
+            for (int i = 0; i < rSteps.size(); i++) {
+                Waypoint w = rSteps.get(i);
+                if (angledRiver.waterDepthAt(w.x(), w.z()) > 0) {
+                    if (firstWet < 0)
+                        firstWet = i;
+                    lastWet = i;
+                }
+            }
+            h.assertTrue(firstWet >= 2 && lastWet <= rSteps.size() - 3 && lastWet - firstWet >= 20,
+                    "Planned route must cross the full river span");
+            int checkFrom = firstWet - 2;
+            int checkTo = lastWet + 2;
+            int bridgeDx = rSteps.get(checkFrom + 1).x() - rSteps.get(checkFrom).x();
+            int bridgeDz = rSteps.get(checkFrom + 1).z() - rSteps.get(checkFrom).z();
+            h.assertTrue(Math.abs(bridgeDx) + Math.abs(bridgeDz) == 1,
+                    "Planned river bridge must align to a straight cardinal axis, got (" + bridgeDx + "," + bridgeDz + ")");
+            for (int i = checkFrom + 1; i < checkTo; i++) {
+                int dx = rSteps.get(i + 1).x() - rSteps.get(i).x();
+                int dz = rSteps.get(i + 1).z() - rSteps.get(i).z();
+                h.assertTrue(dx == bridgeDx && dz == bridgeDz,
+                        "Bridge and 2-step bank abutments must never turn left or right at step " + i
+                                + ": expected (" + bridgeDx + "," + bridgeDz + "), got (" + dx + "," + dz + ")");
+            }
+
+            // 2. Curved road encountering a surprise local pond in loaded chunks builds a straight cardinal bridge.
+            BlockPos pondOrigin = new BlockPos(940_000, -54, 940_000);
+            for (int dx = 0; dx <= 24; dx++) {
+                for (int dz = -6; dz <= 10; dz++) {
+                    BlockPos base = pondOrigin.offset(dx, 0, dz);
+                    level.getChunkAt(base);
+                    for (int dy = -5; dy < 0; dy++)
+                        level.setBlockAndUpdate(base.offset(0, dy, 0), Blocks.STONE.defaultBlockState());
+                    if (dx >= 8 && dx <= 15 && dz >= -3 && dz <= 7) {
+                        for (int dy = -3; dy <= 0; dy++)
+                            level.setBlockAndUpdate(base.offset(0, dy, 0), Blocks.WATER.defaultBlockState());
+                    } else {
+                        level.setBlockAndUpdate(base, Blocks.GRASS_BLOCK.defaultBlockState());
+                    }
+                    for (int dy = 1; dy <= 8; dy++)
+                        level.setBlockAndUpdate(base.above(dy), Blocks.AIR.defaultBlockState());
+                }
+            }
+            RoadSegment curvedPondSeg = new RoadSegment(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                    UUID.randomUUID(), "millenaire:norman", "millenaire:norman_hamlet",
+                    List.of(new Waypoint(pondOrigin.getX() + 2, pondOrigin.getZ()),
+                            new Waypoint(pondOrigin.getX() + 11, pondOrigin.getZ() + 2),
+                            new Waypoint(pondOrigin.getX() + 20, pondOrigin.getZ() + 4)),
+                    24, 24, Status.COMPLETED, 0L, 0L, 0L);
+            RoadPlacer.realizeAvailableSteps(level, curvedPondSeg);
+            var style = RoadPlacer.styleFor(curvedPondSeg);
+            h.assertTrue(curvedPondSeg.realizedSteps().cardinality() == curvedPondSeg.steps().size(),
+                    "Surprise local pond segment must mark all steps realized");
+            boolean straightAlongStartZ = true;
+            boolean straightAlongEndZ = true;
+            for (int dx = 8; dx <= 15; dx++) {
+                boolean deckAtStart = false;
+                boolean deckAtEnd = false;
+                for (int dy = 1; dy <= 4; dy++) {
+                    var st0 = level.getBlockState(pondOrigin.offset(dx, dy, 0));
+                    var st4 = level.getBlockState(pondOrigin.offset(dx, dy, 4));
+                    if (st0.is(style.bridgeDeck()) || st0.is(style.bridgeSlab()))
+                        deckAtStart = true;
+                    if (st4.is(style.bridgeDeck()) || st4.is(style.bridgeSlab()))
+                        deckAtEnd = true;
+                }
+                straightAlongStartZ &= deckAtStart;
+                straightAlongEndZ &= deckAtEnd;
+            }
+            h.assertTrue(straightAlongStartZ || straightAlongEndZ,
+                    "Curved dry road hitting a local pond must straighten its bridge onto a constant Z axis");
+
+            // 3. Village boundary protection:
+            //    - Origin (capital) has ONLY a West-facing back gate (-20, 0) + corners at ±20 (opposite to source!).
+            //    - Intermediate midVillage sits directly on the centerline (x + 256) with sparse borderposts 72 blocks
+            //      apart (±36, ±36) and empty open grass across its center.
+            //    - Destination (source) has NO borderposts, so its full VillageType.radius() territory applies.
+            BlockPos capC = f.capital().getCenter();
+            BlockPos srcC = f.source().getCenter();
+            BlockPos midCenter = new BlockPos((capC.getX() + srcC.getX()) / 2, capC.getY(), capC.getZ());
+            Village midVillage = RoyalShipmentSupport.village(level, "Mid Border Village", midCenter);
+            try {
+                // Give capital a West-facing gate (away from source) and corner posts at ±20.
+                f.capital().addBuilding(new BuildingInstance(BuildingId.random(),
+                        ResourceLocation.parse("millenaire:norman/borderpost_gate_a_0"), capC.offset(-20, 0, 0),
+                        net.minecraft.world.level.block.Rotation.COUNTERCLOCKWISE_90,
+                        BuildingInstance.Status.COMPLETE,
+                        ResourceLocation.parse("millenaire:norman/borderpost_gate"), "a", 0));
+                f.capital().addBuilding(new BuildingInstance(BuildingId.random(),
+                        ResourceLocation.parse("millenaire:norman/borderpost_corner_a_0"), capC.offset(20, 0, 20),
+                        net.minecraft.world.level.block.Rotation.NONE, BuildingInstance.Status.COMPLETE,
+                        ResourceLocation.parse("millenaire:norman/borderpost_corner"), "a", 0));
+
+                // Give midVillage ONLY 4 sparse corner borderposts 72 blocks apart (±36, ±36) with open grass between.
+                for (int sx : new int[] { -36, 36 }) {
+                    for (int sz : new int[] { -36, 36 }) {
+                        BuildingInstance post = new BuildingInstance(BuildingId.random(),
+                                ResourceLocation.parse("millenaire:norman/borderpost_a_0"),
+                                midCenter.offset(sx, 0, sz),
+                                net.minecraft.world.level.block.Rotation.NONE,
+                                BuildingInstance.Status.COMPLETE,
+                                ResourceLocation.parse("millenaire:norman/borderpost"), "a", 0);
+                        post.addRuntimeTags(List.of("borderpostsign"));
+                        midVillage.addBuilding(post);
+                    }
+                }
+
+                RoadSegment safeRoad = RoadService.orderPlayerRoad(
+                        f.ruler(), f.capital().getId().uuid(), f.source().getId().uuid());
+                int srcRadius = com.millenairekingdoms.roads.VillageFootprint.declaredRadius(f.source());
+                for (Waypoint w : safeRoad.steps()) {
+                    boolean inCapBorder = Math.abs(w.x() - capC.getX()) <= 20 && Math.abs(w.z() - capC.getZ()) <= 20;
+                    boolean inMidBorder = Math.abs(w.x() - midCenter.getX()) <= 36
+                            && Math.abs(w.z() - midCenter.getZ()) <= 36;
+                    boolean inSrcBorder = Math.abs(w.x() - srcC.getX()) <= srcRadius
+                            && Math.abs(w.z() - srcC.getZ()) <= srcRadius;
+                    h.assertTrue(!inCapBorder,
+                            "Road exiting a back-side gate must route around capital border instead of entering ("
+                                    + w.x() + "," + w.z() + ")");
+                    h.assertTrue(!inMidBorder,
+                            "Road must never slip between sparse borderposts into an intermediate village border at ("
+                                    + w.x() + "," + w.z() + ")");
+                    h.assertTrue(!inSrcBorder,
+                            "Road must stop outside unwalled destination VillageType.radius() (" + srcRadius
+                                    + ") instead of entering (" + w.x() + "," + w.z() + ")");
+                }
+            } finally {
+                VillageSavedData.get(level).getVillageManager().removeVillage(midVillage.getId());
+            }
+            h.succeed();
+        }
+    }
+
+    private static Village unloadedVillageRecord(ServerLevel level, String name, BlockPos origin) {
+        var plan = org.millenaire.culture.ModCultures.getAllBuildingPlans()
+                           .values()
+                           .stream()
+                           .filter(p -> p.id().toString().equals("millenaire:byzantines/archives_a_0"))
+                           .findFirst()
+                           .orElseThrow();
+        var type = org.millenaire.culture.ModCultures.getAllVillageTypes()
+                           .values()
+                           .stream()
+                           .filter(t -> t.culture().equals(plan.culture()) && !t.loneBuilding() && !t.playerControlled())
+                           .findFirst()
+                           .orElseThrow();
+        var village = new Village(org.millenaire.village.VillageId.random(), type.culture(), type.id(), origin);
+        village.setVillageName(name);
+        var hall = new BuildingInstance(BuildingId.random(), plan.id(), origin,
+                net.minecraft.world.level.block.Rotation.NONE, BuildingInstance.Status.COMPLETE);
+        hall.resolveSpecialPoints(plan);
+        hall.initInventory();
+        village.addBuilding(hall);
+        village.setActive(false);
+        VillageSavedData.get(level).getVillageManager().addVillage(village);
+        return village;
     }
 }
