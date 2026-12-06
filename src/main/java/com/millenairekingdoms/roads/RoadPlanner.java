@@ -112,215 +112,38 @@ public final class RoadPlanner {
 
     /** 16-block spatial hash index of non-cancelled roads inside the planning corridor. */
     public static final class ExistingRoadIndex implements ExistingRoadQuery {
-        private static final int CELL_SHIFT = 4;
-        private static final int CORRIDOR_PAD = 640;
-        private static final int MIDPOINT_STEP_SLACK = 4;
+        private final RoadIndexSupport support;
 
-        private record Entry(int segIdx, int stepIdx, int x, int z) {}
-
-        private final List<List<Waypoint>> segments;
-        private final Map<Long, List<Entry>> buckets;
-
-        private ExistingRoadIndex(List<List<Waypoint>> segments, Map<Long, List<Entry>> buckets) {
-            this.segments = segments;
-            this.buckets = buckets;
+        private ExistingRoadIndex(RoadIndexSupport support) {
+            this.support = support;
         }
 
         /** Indexes active/completed/paused segments touching the corridor between {@code a} and {@code b}. */
         public static ExistingRoadQuery fromSegments(
                 Collection<RoadSegment> allSegments, BlockPos a, BlockPos b) {
-            if (allSegments == null || allSegments.isEmpty() || a == null || b == null)
-                return ExistingRoadQuery.NONE;
-            int minX = Math.min(a.getX(), b.getX()) - CORRIDOR_PAD;
-            int maxX = Math.max(a.getX(), b.getX()) + CORRIDOR_PAD;
-            int minZ = Math.min(a.getZ(), b.getZ()) - CORRIDOR_PAD;
-            int maxZ = Math.max(a.getZ(), b.getZ()) + CORRIDOR_PAD;
-
-            List<List<Waypoint>> qualifying = new ArrayList<>();
-            for (RoadSegment seg : allSegments) {
-                if (seg == null || seg.status() == Status.CANCELLED)
-                    continue;
-                List<Waypoint> steps = seg.steps();
-                if (steps == null || steps.size() < 2)
-                    continue;
-                boolean inCorridor = false;
-                for (Waypoint w : steps) {
-                    if (w.x() >= minX && w.x() <= maxX && w.z() >= minZ && w.z() <= maxZ) {
-                        inCorridor = true;
-                        break;
-                    }
-                }
-                if (inCorridor) {
-                    qualifying.add(steps);
-                }
-            }
-            return fromWaypointLists(qualifying);
+            return fromWaypointLists(RoadIndexSupport.collectCorridorSegments(allSegments, a, b));
         }
 
         /** Builds an index directly from pre-planned waypoint sequences (primarily for tests). */
         public static ExistingRoadQuery fromWaypointLists(List<List<Waypoint>> routes) {
-            if (routes == null || routes.isEmpty())
-                return ExistingRoadQuery.NONE;
-            List<List<Waypoint>> segments = new ArrayList<>(routes.size());
-            Map<Long, List<Entry>> buckets = new HashMap<>();
-            for (List<Waypoint> route : routes) {
-                if (route == null || route.size() < 2)
-                    continue;
-                int segIdx = segments.size();
-                segments.add(route);
-                for (int s = 0; s < route.size(); s++) {
-                    Waypoint w = route.get(s);
-                    long key = pack(w.x() >> CELL_SHIFT, w.z() >> CELL_SHIFT);
-                    buckets.computeIfAbsent(key, k -> new ArrayList<>())
-                            .add(new Entry(segIdx, s, w.x(), w.z()));
-                }
-            }
-            if (segments.isEmpty())
-                return ExistingRoadQuery.NONE;
-            return new ExistingRoadIndex(List.copyOf(segments), buckets);
+            RoadIndexSupport built = RoadIndexSupport.build(routes);
+            return built == null ? ExistingRoadQuery.NONE : new ExistingRoadIndex(built);
         }
 
         @Override
         public boolean mightBeNear(int x, int z, int radius) {
-            int minBx = (x - radius) >> CELL_SHIFT;
-            int maxBx = (x + radius) >> CELL_SHIFT;
-            int minBz = (z - radius) >> CELL_SHIFT;
-            int maxBz = (z + radius) >> CELL_SHIFT;
-            for (int bx = minBx; bx <= maxBx; bx++) {
-                for (int bz = minBz; bz <= maxBz; bz++) {
-                    if (buckets.containsKey(pack(bx, bz)))
-                        return true;
-                }
-            }
-            return false;
+            return support.mightBeNear(x, z, radius);
         }
 
         @Override
         public EdgeMatch matchEdge(int x1, int z1, int x2, int z2, int radius,
                 int minStepDelta, int maxStepDelta, int preferredSegIdx) {
-            if (!mightBeNear(x1, z1, radius) || !mightBeNear(x2, z2, radius))
-                return null;
-            long rSq = (long) radius * radius;
-            Map<Integer, Entry> e1BySeg = findClosestBySeg(x1, z1, radius, rSq);
-            if (e1BySeg.isEmpty())
-                return null;
-
-            Map<Integer, Entry> e2BySeg = new HashMap<>(4);
-            int minBx2 = (x2 - radius) >> CELL_SHIFT;
-            int maxBx2 = (x2 + radius) >> CELL_SHIFT;
-            int minBz2 = (z2 - radius) >> CELL_SHIFT;
-            int maxBz2 = (z2 + radius) >> CELL_SHIFT;
-            for (int bx = minBx2; bx <= maxBx2; bx++) {
-                for (int bz = minBz2; bz <= maxBz2; bz++) {
-                    List<Entry> list = buckets.get(pack(bx, bz));
-                    if (list == null)
-                        continue;
-                    for (Entry e : list) {
-                        Entry e1 = e1BySeg.get(e.segIdx);
-                        if (e1 == null)
-                            continue;
-                        int delta = Math.abs(e.stepIdx - e1.stepIdx);
-                        if (delta < minStepDelta || delta > maxStepDelta)
-                            continue;
-                        long dSq = distSq(x2, z2, e.x, e.z);
-                        if (dSq > rSq)
-                            continue;
-                        Entry prevBest = e2BySeg.get(e.segIdx);
-                        if (prevBest == null || dSq < distSq(x2, z2, prevBest.x, prevBest.z)) {
-                            e2BySeg.put(e.segIdx, e);
-                        }
-                    }
-                }
-            }
-            if (e2BySeg.isEmpty())
-                return null;
-
-            int mx = (x1 + x2) / 2;
-            int mz = (z1 + z2) / 2;
-            Set<Integer> confirmed = new HashSet<>(4);
-            int minBxm = (mx - radius) >> CELL_SHIFT;
-            int maxBxm = (mx + radius) >> CELL_SHIFT;
-            int minBzm = (mz - radius) >> CELL_SHIFT;
-            int maxBzm = (mz + radius) >> CELL_SHIFT;
-            for (int bx = minBxm; bx <= maxBxm; bx++) {
-                for (int bz = minBzm; bz <= maxBzm; bz++) {
-                    List<Entry> list = buckets.get(pack(bx, bz));
-                    if (list == null)
-                        continue;
-                    for (Entry e : list) {
-                        Entry e1 = e1BySeg.get(e.segIdx);
-                        Entry e2 = e2BySeg.get(e.segIdx);
-                        if (e1 == null || e2 == null || confirmed.contains(e.segIdx))
-                            continue;
-                        if (distSq(mx, mz, e.x, e.z) > rSq)
-                            continue;
-                        int lo = Math.min(e1.stepIdx, e2.stepIdx) - MIDPOINT_STEP_SLACK;
-                        int hi = Math.max(e1.stepIdx, e2.stepIdx) + MIDPOINT_STEP_SLACK;
-                        if (e.stepIdx >= lo && e.stepIdx <= hi) {
-                            confirmed.add(e.segIdx);
-                        }
-                    }
-                }
-            }
-            if (confirmed.isEmpty())
-                return null;
-
-            if (preferredSegIdx >= 0 && confirmed.contains(preferredSegIdx)) {
-                Entry e1 = e1BySeg.get(preferredSegIdx);
-                Entry e2 = e2BySeg.get(preferredSegIdx);
-                return new EdgeMatch(preferredSegIdx, e1.stepIdx, e2.stepIdx);
-            }
-
-            int bestSeg = -1;
-            long bestScore = Long.MAX_VALUE;
-            for (int segIdx : confirmed) {
-                Entry e1 = e1BySeg.get(segIdx);
-                Entry e2 = e2BySeg.get(segIdx);
-                long score = distSq(x1, z1, e1.x, e1.z) + distSq(x2, z2, e2.x, e2.z);
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestSeg = segIdx;
-                }
-            }
-            Entry bestE1 = e1BySeg.get(bestSeg);
-            Entry bestE2 = e2BySeg.get(bestSeg);
-            return new EdgeMatch(bestSeg, bestE1.stepIdx, bestE2.stepIdx);
-        }
-
-        private Map<Integer, Entry> findClosestBySeg(int x, int z, int radius, long rSq) {
-            Map<Integer, Entry> best = new HashMap<>(4);
-            int minBx = (x - radius) >> CELL_SHIFT;
-            int maxBx = (x + radius) >> CELL_SHIFT;
-            int minBz = (z - radius) >> CELL_SHIFT;
-            int maxBz = (z + radius) >> CELL_SHIFT;
-            for (int bx = minBx; bx <= maxBx; bx++) {
-                for (int bz = minBz; bz <= maxBz; bz++) {
-                    List<Entry> list = buckets.get(pack(bx, bz));
-                    if (list == null)
-                        continue;
-                    for (Entry e : list) {
-                        long dSq = distSq(x, z, e.x, e.z);
-                        if (dSq > rSq)
-                            continue;
-                        Entry cur = best.get(e.segIdx);
-                        if (cur == null || dSq < distSq(x, z, cur.x, cur.z)) {
-                            best.put(e.segIdx, e);
-                        }
-                    }
-                }
-            }
-            return best;
+            return support.matchEdge(x1, z1, x2, z2, radius, minStepDelta, maxStepDelta, preferredSegIdx);
         }
 
         @Override
         public List<Waypoint> segmentSteps(int segmentIndex) {
-            return (segmentIndex >= 0 && segmentIndex < segments.size()) ? segments.get(segmentIndex) : List.of();
-        }
-
-        private static long distSq(int x1, int z1, int x2, int z2) {
-            long dx = (long) x1 - x2;
-            long dz = (long) z1 - z2;
-            return dx * dx + dz * dz;
+            return support.segmentSteps(segmentIndex);
         }
     }
 
@@ -583,7 +406,7 @@ public final class RoadPlanner {
         int rawFootprint = fp != FootprintQuery.NONE ? footprintIntrusion(rawSteps, fp) : 0;
 
         List<Waypoint> assembled = er != ExistingRoadQuery.NONE
-                ? assembleWithExistingRoads(rawPath, gridStep, seed, biomeQuery, heightQuery, fp, er,
+                ? RoadPathSmoother.assembleWithExistingRoads(rawPath, gridStep, seed, biomeQuery, heightQuery, fp, er,
                         snapRadius, minStepDelta, maxStepDelta)
                 : null;
 
@@ -598,7 +421,8 @@ public final class RoadPlanner {
                 steps = rawSteps;
             }
         } else {
-            List<Waypoint> smoothed = smoothPath(rawPath, gridStep, seed, biomeQuery, heightQuery, fp, true);
+            List<Waypoint> smoothed = RoadPathSmoother.smoothPath(
+                    rawPath, gridStep, seed, biomeQuery, heightQuery, fp, true);
             steps = rasterize8Connected(smoothed);
             if (!isRouteOceanFree(steps, biomeQuery)
                     || (fp != FootprintQuery.NONE && footprintIntrusion(steps, fp) > rawFootprint)) {
@@ -609,7 +433,8 @@ public final class RoadPlanner {
             }
         }
 
-        steps = straightenWaterCrossings(steps, biomeQuery, heightQuery, fp, cfg.maxBridgeWidth());
+        steps = RoadBridgeStraightener.straightenWaterCrossings(
+                steps, biomeQuery, heightQuery, fp, cfg.maxBridgeWidth());
 
         int length = steps.size();
         int maxAllowedPath = Math.max(cfg.maxSegmentDistance(), (int) Math.round(cfg.maxSegmentDistance() * 2.1));
@@ -617,133 +442,6 @@ public final class RoadPlanner {
             return PlanResult.fail("OVER_DISTANCE");
         }
         return PlanResult.success(List.copyOf(steps), Math.max(1, length));
-    }
-
-    private static List<Waypoint> assembleWithExistingRoads(List<Waypoint> rawPath, int gridStep, long seed,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp, ExistingRoadQuery existingRoads,
-            int snapRadius, int minStepDelta, int maxStepDelta) {
-        if (rawPath.size() < 2)
-            return null;
-        int mCount = rawPath.size() - 1;
-        EdgeMatch[] matches = new EdgeMatch[mCount];
-        int prevSeg = -1;
-        boolean anyMatch = false;
-        for (int k = 0; k < mCount; k++) {
-            Waypoint a = rawPath.get(k);
-            Waypoint b = rawPath.get(k + 1);
-            if (k == mCount - 1 && Math.hypot(b.x() - a.x(), b.z() - a.z()) < minStepDelta) {
-                continue;
-            }
-            EdgeMatch m = existingRoads.matchEdge(
-                    a.x(), a.z(), b.x(), b.z(), snapRadius, minStepDelta, maxStepDelta, prevSeg);
-            if (m != null) {
-                matches[k] = m;
-                prevSeg = m.segmentIndex();
-                anyMatch = true;
-            } else {
-                prevSeg = -1;
-            }
-        }
-        if (!anyMatch)
-            return null;
-
-        List<Waypoint> assembled = new ArrayList<>();
-        assembled.add(rawPath.getFirst());
-        int k = 0;
-        while (k < mCount) {
-            if (matches[k] != null) {
-                int runStart = k;
-                while (k < mCount && matches[k] != null)
-                    k++;
-                int runEnd = k - 1;
-                EdgeMatch prevMatch = null;
-                for (int e = runStart; e <= runEnd; e++) {
-                    EdgeMatch m = matches[e];
-                    List<Waypoint> segSteps = existingRoads.segmentSteps(m.segmentIndex());
-                    if (segSteps.isEmpty())
-                        continue;
-                    int fromIdx = (e > runStart && prevMatch != null && m.segmentIndex() == prevMatch.segmentIndex())
-                            ? prevMatch.endStep()
-                            : m.startStep();
-                    appendStepRange(assembled, segSteps, fromIdx, m.endStep());
-                    prevMatch = m;
-                }
-            } else {
-                int runStart = k;
-                while (k < mCount && matches[k] == null)
-                    k++;
-                int runEnd = k - 1;
-                Waypoint startAnchor = assembled.getLast();
-                Waypoint endAnchor;
-                if (runEnd + 1 < mCount) {
-                    EdgeMatch nextMatch = matches[runEnd + 1];
-                    List<Waypoint> nextSeg = existingRoads.segmentSteps(nextMatch.segmentIndex());
-                    endAnchor = !nextSeg.isEmpty() ? nextSeg.get(nextMatch.startStep()) : rawPath.get(runEnd + 1);
-                } else {
-                    endAnchor = rawPath.getLast();
-                }
-
-                List<Waypoint> freePts = new ArrayList<>((runEnd - runStart) + 2);
-                freePts.add(startAnchor);
-                for (int v = runStart + 1; v <= runEnd; v++) {
-                    appendUniqueWaypoint(freePts, rawPath.get(v));
-                }
-                appendUniqueWaypoint(freePts, endAnchor);
-
-                List<Waypoint> subPath = smoothFreeRun(
-                        freePts, gridStep, seed ^ runStart, biomeQuery, heightQuery, fp);
-                for (Waypoint w : subPath) {
-                    appendUniqueWaypoint(assembled, w);
-                }
-            }
-        }
-        appendUniqueWaypoint(assembled, rawPath.getLast());
-        return assembled;
-    }
-
-    private static List<Waypoint> smoothFreeRun(List<Waypoint> freePts, int gridStep, long seed,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp) {
-        if (freePts.size() < 2)
-            return freePts;
-        Waypoint first = freePts.getFirst();
-        Waypoint last = freePts.getLast();
-        boolean allowBend = Math.hypot((double) last.x() - first.x(), (double) last.z() - first.z()) >= 24.0;
-        return smoothPath(freePts, gridStep, seed, biomeQuery, heightQuery, fp, allowBend);
-    }
-
-    private static List<Waypoint> smoothPath(List<Waypoint> rawPts, int gridStep, long seed,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp, boolean allowBend) {
-        if (rawPts.size() < 2)
-            return rawPts;
-        List<Waypoint> rawSteps = rasterize8Connected(rawPts);
-        int baseFootprint = fp != FootprintQuery.NONE ? footprintIntrusion(rawSteps, fp) : 0;
-        int baseWater = waterSteps(rawSteps, heightQuery);
-
-        List<Waypoint> bent = allowBend
-                ? applyOrganicBend(rawPts, gridStep, seed, biomeQuery, heightQuery, fp)
-                : rawPts;
-        List<Waypoint> tier1 = catmullRomSmooth(bent, gridStep, biomeQuery, heightQuery, fp);
-        if (isAcceptableSmooth(tier1, baseFootprint, baseWater, biomeQuery, heightQuery, fp))
-            return tier1;
-
-        if (allowBend) {
-            List<Waypoint> tier2 = catmullRomSmooth(rawPts, gridStep, biomeQuery, heightQuery, fp);
-            if (isAcceptableSmooth(tier2, baseFootprint, baseWater, biomeQuery, heightQuery, fp))
-                return tier2;
-        }
-        return rawPts;
-    }
-
-    private static boolean isAcceptableSmooth(List<Waypoint> candidate, int baseFootprint, int baseWater,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp) {
-        if (!isRouteOceanFree(candidate, biomeQuery))
-            return false;
-        List<Waypoint> smoothSteps = rasterize8Connected(candidate);
-        if (!isRouteOceanFree(smoothSteps, biomeQuery))
-            return false;
-        if (fp != FootprintQuery.NONE && footprintIntrusion(smoothSteps, fp) > baseFootprint)
-            return false;
-        return waterSteps(smoothSteps, heightQuery) <= baseWater + 3;
     }
 
     private static int[] selectGoalCell(int startX, int startZ, int endX, int endZ,
@@ -785,16 +483,7 @@ public final class RoadPlanner {
         return new int[] { baseGoalGx, baseGoalGz };
     }
 
-    private static void appendStepRange(List<Waypoint> out, List<Waypoint> segSteps, int fromIdx, int toIdx) {
-        int dir = Integer.compare(toIdx, fromIdx);
-        for (int idx = fromIdx; ; idx += dir) {
-            appendUniqueWaypoint(out, segSteps.get(idx));
-            if (idx == toIdx)
-                break;
-        }
-    }
-
-    private static void appendUniqueWaypoint(List<Waypoint> out, Waypoint w) {
+    static void appendUniqueWaypoint(List<Waypoint> out, Waypoint w) {
         if (out.isEmpty() || out.getLast().x() != w.x() || out.getLast().z() != w.z()) {
             out.add(w);
         }
@@ -949,7 +638,7 @@ public final class RoadPlanner {
         return count;
     }
 
-    private static boolean isSegmentFootprintFree(int x0, int z0, int x1, int z1, FootprintQuery fp) {
+    static boolean isSegmentFootprintFree(int x0, int z0, int x1, int z1, FootprintQuery fp) {
         if (fp == null || fp == FootprintQuery.NONE)
             return true;
         int steps = Math.max(1, Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0)));
@@ -1013,550 +702,11 @@ public final class RoadPlanner {
         return out;
     }
 
-    /**
-     * Subsamples coarse A* vertices into control points and adds gentle coordinate-seeded organic lateral curves
-     * on open dry land (strictly guarding against ocean, river, or steep-slope entry).
-     */
-    private static List<Waypoint> applyOrganicBend(
-            List<Waypoint> raw, int gridStep, long seed, BiomeQuery biomeQuery, HeightQuery heightQuery,
-            FootprintQuery footprint) {
-        if (raw.size() < 2)
-            return raw;
-        if (raw.size() == 2) {
-            Waypoint a = raw.getFirst();
-            Waypoint b = raw.getLast();
-            if (Math.hypot((double) b.x() - a.x(), (double) b.z() - a.z()) < 24.0)
-                return raw;
-        }
-        FootprintQuery fp = footprint == null ? FootprintQuery.NONE : footprint;
-        List<Waypoint> ctrl = new ArrayList<>();
-        ctrl.add(raw.getFirst());
-        int spacing = Math.max(12, gridStep * 2);
-        Waypoint last = raw.getFirst();
-        for (int i = 1; i < raw.size() - 1; i++) {
-            Waypoint w = raw.get(i);
-            Waypoint next = raw.get(i + 1);
-            int midX = (last.x() + next.x()) / 2;
-            int midZ = (last.z() + next.z()) / 2;
-            boolean protectsFootprint = fp != FootprintQuery.NONE
-                    && fp.blocked(midX, midZ) && !fp.blocked(w.x(), w.z());
-            boolean protectsWater = heightQuery.waterDepthAt(midX, midZ) > 0
-                    && heightQuery.waterDepthAt(w.x(), w.z()) == 0;
-            if (Math.hypot(w.x() - last.x(), w.z() - last.z()) >= spacing || protectsFootprint || protectsWater) {
-                ctrl.add(w);
-                last = w;
-            }
-        }
-        ctrl.add(raw.getLast());
-        if (ctrl.size() <= 2) {
-            // Insert one midpoint control handle so even short flat routes gently curve.
-            Waypoint a = ctrl.getFirst();
-            Waypoint b = ctrl.getLast();
-            ctrl = List.of(a, new Waypoint((a.x() + b.x()) / 2, (a.z() + b.z()) / 2), b);
-        }
-
-        List<Waypoint> bent = new ArrayList<>(ctrl.size());
-        bent.add(ctrl.getFirst());
-        double amplitude = Math.max(5.0, Math.min(18.0, gridStep * 1.1));
-        int maxBendDeltaY = Math.max(3, gridStep / 2);
-        for (int i = 1; i < ctrl.size() - 1; i++) {
-            Waypoint prev = ctrl.get(i - 1);
-            Waypoint curr = ctrl.get(i);
-            Waypoint next = ctrl.get(i + 1);
-            double dx = next.x() - prev.x();
-            double dz = next.z() - prev.z();
-            double len = Math.hypot(dx, dz);
-            if (len < 1.0) {
-                bent.add(curr);
-                continue;
-            }
-            double px = -dz / len;
-            double pz = dx / len;
-            double envelope = Math.sin(Math.PI * i / (ctrl.size() - 1));
-            double wave = (perlin01(curr.x() * 0.015, curr.z() * 0.015, seed ^ 0x9E3779B97F4A7C15L) - 0.5) * 2.0;
-            // Ensure minimum gentle wave away from zero on uniform terrain so straight lines naturally bend.
-            if (Math.abs(wave) < 0.35)
-                wave = wave >= 0.0 ? 0.55 : -0.55;
-            int bx = (int) Math.round(curr.x() + px * amplitude * wave * envelope);
-            int bz = (int) Math.round(curr.z() + pz * amplitude * wave * envelope);
-
-            boolean currWet = heightQuery.waterDepthAt(curr.x(), curr.z()) > 0;
-            boolean prevWet = heightQuery.waterDepthAt(prev.x(), prev.z()) > 0;
-            boolean nextWet = heightQuery.waterDepthAt(next.x(), next.z()) > 0;
-            Holder<Biome> origBiome = biomeQuery.biomeAt(curr.x(), curr.z());
-            if (currWet || prevWet || nextWet || origBiome.is(BiomeTags.IS_RIVER)) {
-                bent.add(curr);
-                continue;
-            }
-            Holder<Biome> bentBiome = biomeQuery.biomeAt(bx, bz);
-            int origY = heightQuery.heightAt(curr.x(), curr.z());
-            int bentY = heightQuery.heightAt(bx, bz);
-            boolean safeTerrain = Math.abs(bentY - origY) <= maxBendDeltaY
-                    && (!isMountainOrAlpineBiome(bentBiome) || isMountainOrAlpineBiome(origBiome))
-                    && (!bentBiome.is(BiomeTags.IS_HILL) || origBiome.is(BiomeTags.IS_HILL));
-            boolean bentIntoWater = heightQuery.waterDepthAt(bx, bz) > 0;
-            Waypoint prevAccepted = bent.getLast();
-            boolean footprintSafe = fp == FootprintQuery.NONE
-                    || (!fp.blocked(bx, bz)
-                            && isSegmentFootprintFree(prevAccepted.x(), prevAccepted.z(), bx, bz, fp)
-                            && isSegmentFootprintFree(bx, bz, next.x(), next.z(), fp));
-            if (safeTerrain && !bentIntoWater && !isOceanBiome(bentBiome) && footprintSafe
-                    && !bentBiome.is(BiomeTags.IS_RIVER)) {
-                bent.add(new Waypoint(bx, bz));
-            } else {
-                bent.add(curr);
-            }
-        }
-        bent.add(ctrl.getLast());
-        return bent;
-    }
-
-    /**
-     * Smooths control points using centripetal Catmull-Rom spline interpolation into dense, natural curved waypoints,
-     * keeping straight chords over water/river crossings and never curving into ocean or village boundaries.
-     */
-    private static List<Waypoint> catmullRomSmooth(List<Waypoint> pts, int gridStep,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery footprint) {
-        if (pts.size() <= 2)
-            return pts;
-        FootprintQuery fp = footprint == null ? FootprintQuery.NONE : footprint;
-        List<Waypoint> out = new ArrayList<>();
-        out.add(pts.getFirst());
-
-        for (int i = 0; i < pts.size() - 1; i++) {
-            Waypoint p0 = i > 0 ? pts.get(i - 1) : pts.get(0);
-            Waypoint p1 = pts.get(i);
-            Waypoint p2 = pts.get(i + 1);
-            Waypoint p3 = i + 2 < pts.size() ? pts.get(i + 2) : pts.get(pts.size() - 1);
-
-            int midX = (p1.x() + p2.x()) / 2;
-            int midZ = (p1.z() + p2.z()) / 2;
-            boolean chordHasWater = heightQuery.waterDepthAt(p1.x(), p1.z()) > 0
-                    || heightQuery.waterDepthAt(p2.x(), p2.z()) > 0
-                    || heightQuery.waterDepthAt(midX, midZ) > 0;
-            boolean chordHasRiver = biomeQuery.biomeAt(p1.x(), p1.z()).is(BiomeTags.IS_RIVER)
-                    || biomeQuery.biomeAt(p2.x(), p2.z()).is(BiomeTags.IS_RIVER)
-                    || biomeQuery.biomeAt(midX, midZ).is(BiomeTags.IS_RIVER);
-
-            // Never spline-curve across water or river crossings: bridges stay strictly uncurved.
-            if (chordHasWater || chordHasRiver) {
-                if (out.getLast().x() != p2.x() || out.getLast().z() != p2.z())
-                    out.add(p2);
-                continue;
-            }
-
-            boolean chordInFootprint = fp != FootprintQuery.NONE
-                    && (fp.blocked(p1.x(), p1.z()) || fp.blocked(p2.x(), p2.z()) || fp.blocked(midX, midZ));
-
-            double segDist = Math.hypot(p2.x() - p1.x(), p2.z() - p1.z());
-            int subdivs = Math.max(2, (int) Math.ceil(segDist / Math.max(3, Math.min(6, gridStep))));
-
-            List<Waypoint> sub = new ArrayList<>(subdivs);
-            boolean safe = !chordInFootprint;
-            Waypoint prevSample = p1;
-            for (int s = 1; s <= subdivs && safe; s++) {
-                double t = (double) s / subdivs;
-                Waypoint w = evalCatmullRom(p0, p1, p2, p3, t);
-                Holder<Biome> wb = biomeQuery.biomeAt(w.x(), w.z());
-                if (isOceanBiome(wb)
-                        || heightQuery.waterDepthAt(w.x(), w.z()) > 0
-                        || wb.is(BiomeTags.IS_RIVER)
-                        || (fp != FootprintQuery.NONE
-                                && (fp.blocked(w.x(), w.z())
-                                        || !isSegmentFootprintFree(prevSample.x(), prevSample.z(), w.x(), w.z(), fp)))) {
-                    safe = false;
-                    break;
-                }
-                sub.add(w);
-                prevSample = w;
-            }
-            if (safe) {
-                for (Waypoint w : sub) {
-                    if (out.isEmpty() || out.getLast().x() != w.x() || out.getLast().z() != w.z())
-                        out.add(w);
-                }
-            } else {
-                if (out.getLast().x() != p2.x() || out.getLast().z() != p2.z())
-                    out.add(p2);
-            }
-        }
-        if (out.getLast().x() != pts.getLast().x() || out.getLast().z() != pts.getLast().z()) {
-            out.add(pts.getLast());
-        }
-        return out;
-    }
-
-    private record BridgeReplacement(int replaceFrom, int replaceTo, List<Waypoint> steps, int score) {}
-
-    /**
-     * Post-processes an 8-connected route so every water crossing (plus its shore abutments) runs along a single
-     * constant cardinal direction (or pure 45-degree constant step fallback) with zero curves or sideways turns,
-     * absorbing any lateral offset on dry land before/after the bridge.
-     */
-    private static List<Waypoint> straightenWaterCrossings(List<Waypoint> steps, BiomeQuery biomeQuery,
-            HeightQuery heightQuery, FootprintQuery fp, int maxBridgeWidth) {
-        int n = steps.size();
-        if (n < 5)
-            return steps;
-        boolean[] wet = new boolean[n];
-        boolean anyWet = false;
-        for (int i = 0; i < n; i++) {
-            Waypoint w = steps.get(i);
-            if (heightQuery.waterDepthAt(w.x(), w.z()) > 0) {
-                wet[i] = true;
-                anyWet = true;
-            }
-        }
-        if (!anyWet)
-            return steps;
-
-        // Bridge narrow 1-3 block sandbars between adjacent water channels as one straight bridge.
-        int idx = 0;
-        while (idx < n) {
-            if (!wet[idx]) {
-                idx++;
-                continue;
-            }
-            int nextDry = idx + 1;
-            while (nextDry < n && wet[nextDry])
-                nextDry++;
-            int nextWet = nextDry;
-            while (nextWet < n && !wet[nextWet] && nextWet - nextDry <= 3)
-                nextWet++;
-            if (nextWet < n && wet[nextWet] && nextWet - nextDry <= 3) {
-                for (int fill = nextDry; fill < nextWet; fill++)
-                    wet[fill] = true;
-            }
-            idx = nextDry;
-        }
-
-        List<int[]> runs = new ArrayList<>();
-        int rIdx = 0;
-        while (rIdx < n) {
-            if (!wet[rIdx]) {
-                rIdx++;
-                continue;
-            }
-            int wStart = rIdx;
-            while (rIdx + 1 < n && wet[rIdx + 1])
-                rIdx++;
-            int wEnd = rIdx;
-            if (wStart >= 2 && wEnd <= n - 3) {
-                runs.add(new int[] { wStart, wEnd });
-            }
-            rIdx++;
-        }
-        if (runs.isEmpty())
-            return steps;
-
-        List<Waypoint> out = new ArrayList<>(n + 16);
-        int cursor = 0;
-        for (int r = 0; r < runs.size(); r++) {
-            int wStart = runs.get(r)[0];
-            int wEnd = runs.get(r)[1];
-            int minBefore = cursor;
-            int maxAfter = (r + 1 < runs.size()) ? Math.max(wEnd + 1, runs.get(r + 1)[0] - 3) : n - 1;
-            if (wStart <= minBefore || wEnd >= maxAfter)
-                continue;
-
-            int checkStart = Math.max(minBefore, wStart - 2);
-            int checkEnd = Math.min(maxAfter, wEnd + 2);
-            if (isConstantCardinal(steps, checkStart, checkEnd)) {
-                for (int k = cursor; k <= checkEnd; k++)
-                    appendUniqueWaypoint(out, steps.get(k));
-                cursor = checkEnd;
-                continue;
-            }
-
-            BridgeReplacement rep = findStraightBridgeReplacement(
-                    steps, wStart, wEnd, minBefore, maxAfter, biomeQuery, heightQuery, fp, maxBridgeWidth);
-            if (rep != null) {
-                for (int k = cursor; k <= rep.replaceFrom(); k++)
-                    appendUniqueWaypoint(out, steps.get(k));
-                for (int k = 1; k < rep.steps().size(); k++)
-                    appendUniqueWaypoint(out, rep.steps().get(k));
-                cursor = rep.replaceTo();
-            }
-        }
-        for (int k = cursor; k < n; k++)
-            appendUniqueWaypoint(out, steps.get(k));
-        return out;
-    }
-
-    private static boolean isConstantCardinal(List<Waypoint> steps, int from, int to) {
-        if (to - from < 1)
-            return true;
-        int dx0 = steps.get(from + 1).x() - steps.get(from).x();
-        int dz0 = steps.get(from + 1).z() - steps.get(from).z();
-        if (Math.abs(dx0) + Math.abs(dz0) != 1)
-            return false;
-        for (int i = from + 1; i < to; i++) {
-            if (steps.get(i + 1).x() - steps.get(i).x() != dx0
-                    || steps.get(i + 1).z() - steps.get(i).z() != dz0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static BridgeReplacement findStraightBridgeReplacement(List<Waypoint> steps, int wStart, int wEnd,
-            int minBefore, int maxAfter, BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp,
-            int maxBridgeWidth) {
-        int iEntry = Math.max(minBefore, wStart - 3);
-        int iExit = Math.min(maxAfter, wEnd + 3);
-        Waypoint pEntry = steps.get(iEntry);
-        Waypoint pExit = steps.get(iExit);
-        int rawDx = pExit.x() - pEntry.x();
-        int rawDz = pExit.z() - pEntry.z();
-        int maxSpanAllowed = Math.min(maxBridgeWidth + 6, (wEnd - wStart + 1) * 2 + 20);
-
-        BridgeReplacement best = null;
-        boolean xPrimary = Math.abs(rawDx) >= Math.abs(rawDz);
-        boolean[] axes = (rawDx != 0 && rawDz != 0)
-                ? new boolean[] { xPrimary, !xPrimary }
-                : new boolean[] { xPrimary };
-
-        for (boolean alongX : axes) {
-            int dir = alongX ? (rawDx >= 0 ? 1 : -1) : (rawDz >= 0 ? 1 : -1);
-            int entryLat = alongX ? pEntry.z() : pEntry.x();
-            int exitLat = alongX ? pExit.z() : pExit.x();
-            int midLat = (entryLat + exitLat) / 2;
-
-            List<Integer> candidates = new ArrayList<>(12);
-            if (isConstantCardinal(steps, wStart, wEnd)) {
-                int existingLat = alongX ? steps.get(wStart).z() : steps.get(wStart).x();
-                candidates.add(existingLat);
-            }
-            for (int c : new int[] { midLat, entryLat, exitLat,
-                    midLat - 2, midLat + 2, midLat - 4, midLat + 4,
-                    midLat - 6, midLat + 6, midLat - 10, midLat + 10 }) {
-                if (!candidates.contains(c))
-                    candidates.add(c);
-            }
-
-            for (int lat : candidates) {
-                BridgeReplacement cand = evaluateCardinalBridge(steps, wStart, wEnd, minBefore, maxAfter,
-                        pEntry, pExit, alongX, dir, lat, maxBridgeWidth, maxSpanAllowed,
-                        biomeQuery, heightQuery, fp);
-                if (cand != null && (best == null || cand.score() < best.score())) {
-                    best = cand;
-                }
-            }
-            if (best != null)
-                return best;
-        }
-
-        // Fallback when shores only permit a 45-degree crossing: keep one constant (sx, sz) step across the bridge.
-        if (rawDx != 0 && rawDz != 0) {
-            int sx = rawDx > 0 ? 1 : -1;
-            int sz = rawDz > 0 ? 1 : -1;
-            int midX = (pEntry.x() + pExit.x()) / 2;
-            int midZ = (pEntry.z() + pExit.z()) / 2;
-            int halfSpan = Math.max(4, (wEnd - wStart + 1) / 2 + 2);
-            for (int shift : new int[] { 0, -2, 2, -4, 4 }) {
-                int cx = midX - sz * shift;
-                int cz = midZ + sx * shift;
-                BridgeReplacement diag = evaluateDiagonalBridge(steps, wStart, wEnd, minBefore, maxAfter,
-                        cx, cz, sx, sz, halfSpan, maxBridgeWidth, maxSpanAllowed, biomeQuery, heightQuery, fp);
-                if (diag != null && (best == null || diag.score() < best.score())) {
-                    best = diag;
-                }
-            }
-        }
-        return best;
-    }
-
-    private static BridgeReplacement evaluateCardinalBridge(List<Waypoint> steps, int wStart, int wEnd,
-            int minBefore, int maxAfter, Waypoint pEntry, Waypoint pExit, boolean alongX, int dir, int lat,
-            int maxBridgeWidth, int maxSpanAllowed, BiomeQuery biomeQuery, HeightQuery heightQuery,
-            FootprintQuery fp) {
-        int a0 = alongX ? pEntry.x() : pEntry.z();
-        int a1 = alongX ? pExit.x() : pExit.z();
-        if ((a1 - a0) * dir < 2) {
-            a1 = a0 + dir * Math.max(4, wEnd - wStart + 4);
-        }
-
-        // Extend onto dry shore until 3 consecutive abutment steps on each side are dry.
-        int ext0 = 0;
-        while (ext0 < 16 && (isWetAt(alongX, a0, lat, heightQuery)
-                || isWetAt(alongX, a0 + dir, lat, heightQuery)
-                || isWetAt(alongX, a0 + 2 * dir, lat, heightQuery))) {
-            a0 -= dir;
-            ext0++;
-        }
-        int ext1 = 0;
-        while (ext1 < 16 && (isWetAt(alongX, a1, lat, heightQuery)
-                || isWetAt(alongX, a1 - dir, lat, heightQuery)
-                || isWetAt(alongX, a1 - 2 * dir, lat, heightQuery))) {
-            a1 += dir;
-            ext1++;
-        }
-
-        if (isWetAt(alongX, a0, lat, heightQuery) || isWetAt(alongX, a0 + dir, lat, heightQuery)
-                || isWetAt(alongX, a1, lat, heightQuery) || isWetAt(alongX, a1 - dir, lat, heightQuery)) {
-            return null;
-        }
-
-        int spanSteps = (a1 - a0) * dir;
-        if (spanSteps < 4 || spanSteps > maxSpanAllowed)
-            return null;
-
-        Waypoint bStart = alongX ? new Waypoint(a0, lat) : new Waypoint(lat, a0);
-        Waypoint bEnd = alongX ? new Waypoint(a1, lat) : new Waypoint(lat, a1);
-        if (Math.abs(heightQuery.heightAt(bStart.x(), bStart.z()) - heightQuery.heightAt(bEnd.x(), bEnd.z())) > 8)
-            return null;
-
-        int waterCount = 0;
-        List<Waypoint> bridge = new ArrayList<>(spanSteps + 1);
-        for (int s = 0; s <= spanSteps; s++) {
-            int a = a0 + s * dir;
-            int x = alongX ? a : lat;
-            int z = alongX ? lat : a;
-            if (isOceanBiome(biomeQuery.biomeAt(x, z)) || (fp != FootprintQuery.NONE && fp.blocked(x, z)))
-                return null;
-            if (heightQuery.waterDepthAt(x, z) > 0)
-                waterCount++;
-            bridge.add(new Waypoint(x, z));
-        }
-        if (waterCount > maxBridgeWidth)
-            return null;
-
-        int latEntry = Math.abs(lat - (alongX ? pEntry.z() : pEntry.x()));
-        int latExit = Math.abs(lat - (alongX ? pExit.z() : pExit.x()));
-        int baseBack = Math.max(3, latEntry * 2 + 3);
-        int baseFwd = Math.max(3, latExit * 2 + 3);
-
-        for (int mult : new int[] { 1, 2 }) {
-            int iBefore = Math.max(minBefore, wStart - baseBack * mult);
-            int iAfter = Math.min(maxAfter, wEnd + baseFwd * mult);
-            List<Waypoint> lead = rasterize8Connected(List.of(steps.get(iBefore), bStart));
-            if (!isDrySafeConnector(lead, biomeQuery, heightQuery, fp))
-                continue;
-            List<Waypoint> tail = rasterize8Connected(List.of(bEnd, steps.get(iAfter)));
-            if (!isDrySafeConnector(tail, biomeQuery, heightQuery, fp))
-                continue;
-
-            List<Waypoint> combined = new ArrayList<>(lead.size() + bridge.size() + tail.size());
-            for (Waypoint w : lead)
-                appendUniqueWaypoint(combined, w);
-            for (Waypoint w : bridge)
-                appendUniqueWaypoint(combined, w);
-            for (Waypoint w : tail)
-                appendUniqueWaypoint(combined, w);
-            int score = waterCount * 3 + bridge.size() + lead.size() + tail.size() + (latEntry + latExit) * 2;
-            return new BridgeReplacement(iBefore, iAfter, combined, score);
-        }
-        return null;
-    }
-
-    private static BridgeReplacement evaluateDiagonalBridge(List<Waypoint> steps, int wStart, int wEnd,
-            int minBefore, int maxAfter, int cx, int cz, int sx, int sz, int halfSpan, int maxBridgeWidth,
-            int maxSpanAllowed, BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp) {
-        int t0 = -halfSpan;
-        int t1 = halfSpan;
-        int ext0 = 0;
-        while (ext0 < 14 && (heightQuery.waterDepthAt(cx + t0 * sx, cz + t0 * sz) > 0
-                || heightQuery.waterDepthAt(cx + (t0 + 1) * sx, cz + (t0 + 1) * sz) > 0
-                || heightQuery.waterDepthAt(cx + (t0 + 2) * sx, cz + (t0 + 2) * sz) > 0)) {
-            t0--;
-            ext0++;
-        }
-        int ext1 = 0;
-        while (ext1 < 14 && (heightQuery.waterDepthAt(cx + t1 * sx, cz + t1 * sz) > 0
-                || heightQuery.waterDepthAt(cx + (t1 - 1) * sx, cz + (t1 - 1) * sz) > 0
-                || heightQuery.waterDepthAt(cx + (t1 - 2) * sx, cz + (t1 - 2) * sz) > 0)) {
-            t1++;
-            ext1++;
-        }
-        int spanSteps = t1 - t0;
-        if (spanSteps < 4 || spanSteps > maxSpanAllowed)
-            return null;
-        if (heightQuery.waterDepthAt(cx + t0 * sx, cz + t0 * sz) > 0
-                || heightQuery.waterDepthAt(cx + t1 * sx, cz + t1 * sz) > 0) {
-            return null;
-        }
-
-        Waypoint bStart = new Waypoint(cx + t0 * sx, cz + t0 * sz);
-        Waypoint bEnd = new Waypoint(cx + t1 * sx, cz + t1 * sz);
-        if (Math.abs(heightQuery.heightAt(bStart.x(), bStart.z()) - heightQuery.heightAt(bEnd.x(), bEnd.z())) > 8)
-            return null;
-
-        int waterCount = 0;
-        List<Waypoint> bridge = new ArrayList<>(spanSteps + 1);
-        for (int t = t0; t <= t1; t++) {
-            int x = cx + t * sx;
-            int z = cz + t * sz;
-            if (isOceanBiome(biomeQuery.biomeAt(x, z)) || (fp != FootprintQuery.NONE && fp.blocked(x, z)))
-                return null;
-            if (t < t1 && fp != FootprintQuery.NONE
-                    && (fp.blocked(x + sx, z) || fp.blocked(x, z + sz))) {
-                return null;
-            }
-            if (heightQuery.waterDepthAt(x, z) > 0)
-                waterCount++;
-            bridge.add(new Waypoint(x, z));
-        }
-        if (waterCount > maxBridgeWidth)
-            return null;
-
-        for (int back : new int[] { 8, 16 }) {
-            int iBefore = Math.max(minBefore, wStart - back);
-            int iAfter = Math.min(maxAfter, wEnd + back);
-            List<Waypoint> lead = rasterize8Connected(List.of(steps.get(iBefore), bStart));
-            if (!isDrySafeConnector(lead, biomeQuery, heightQuery, fp))
-                continue;
-            List<Waypoint> tail = rasterize8Connected(List.of(bEnd, steps.get(iAfter)));
-            if (!isDrySafeConnector(tail, biomeQuery, heightQuery, fp))
-                continue;
-
-            List<Waypoint> combined = new ArrayList<>(lead.size() + bridge.size() + tail.size());
-            for (Waypoint w : lead)
-                appendUniqueWaypoint(combined, w);
-            for (Waypoint w : bridge)
-                appendUniqueWaypoint(combined, w);
-            for (Waypoint w : tail)
-                appendUniqueWaypoint(combined, w);
-            int score = waterCount * 4 + bridge.size() * 2 + lead.size() + tail.size();
-            return new BridgeReplacement(iBefore, iAfter, combined, score);
-        }
-        return null;
-    }
-
-    private static boolean isWetAt(boolean alongX, int a, int lat, HeightQuery heightQuery) {
-        return heightQuery.waterDepthAt(alongX ? a : lat, alongX ? lat : a) > 0;
-    }
-
-    private static boolean isDrySafeConnector(
-            List<Waypoint> seg, BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp) {
-        for (Waypoint w : seg) {
-            if (heightQuery.waterDepthAt(w.x(), w.z()) > 0
-                    || isOceanBiome(biomeQuery.biomeAt(w.x(), w.z()))
-                    || (fp != FootprintQuery.NONE && fp.blocked(w.x(), w.z()))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static Waypoint evalCatmullRom(Waypoint p0, Waypoint p1, Waypoint p2, Waypoint p3, double t) {
-        double t2 = t * t;
-        double t3 = t2 * t;
-        double x = 0.5 * ((2.0 * p1.x())
-                + (-p0.x() + p2.x()) * t
-                + (2.0 * p0.x() - 5.0 * p1.x() + 4.0 * p2.x() - p3.x()) * t2
-                + (-p0.x() + 3.0 * p1.x() - 3.0 * p2.x() + p3.x()) * t3);
-        double z = 0.5 * ((2.0 * p1.z())
-                + (-p0.z() + p2.z()) * t
-                + (2.0 * p0.z() - 5.0 * p1.z() + 4.0 * p2.z() - p3.z()) * t2
-                + (-p0.z() + 3.0 * p1.z() - 3.0 * p2.z() + p3.z()) * t3);
-        return new Waypoint((int) Math.round(x), (int) Math.round(z));
-    }
-
     public static boolean isOceanBiome(Holder<Biome> biome) {
         return biome != null && (biome.is(BiomeTags.IS_OCEAN) || biome.is(BiomeTags.IS_DEEP_OCEAN));
     }
 
-    private static boolean isSegmentOceanFree(int x0, int z0, int x1, int z1, BiomeQuery query) {
+    static boolean isSegmentOceanFree(int x0, int z0, int x1, int z1, BiomeQuery query) {
         double dist = Math.hypot((double) x1 - x0, (double) z1 - z0);
         int steps = Math.max(1, (int) Math.ceil(dist / OCEAN_SAMPLE_STEP));
         for (int s = 0; s <= steps; s++) {
@@ -1569,7 +719,7 @@ public final class RoadPlanner {
         return true;
     }
 
-    private static boolean isRouteOceanFree(List<Waypoint> waypoints, BiomeQuery query) {
+    static boolean isRouteOceanFree(List<Waypoint> waypoints, BiomeQuery query) {
         for (int i = 0; i < waypoints.size() - 1; i++) {
             Waypoint a = waypoints.get(i);
             Waypoint b = waypoints.get(i + 1);
@@ -1606,7 +756,7 @@ public final class RoadPlanner {
     }
 
     /** Deterministic 2D Perlin-style value/gradient noise in [0.0, 1.0]. */
-    private static double perlin01(double x, double z, long seed) {
+    static double perlin01(double x, double z, long seed) {
         int xi = (int) Math.floor(x);
         int zi = (int) Math.floor(z);
         double xf = x - xi;
@@ -1632,7 +782,7 @@ public final class RoadPlanner {
         return ((h >>> 11) & 0x1FFFFFL) / (double) (1L << 21);
     }
 
-    private static long pack(int x, int z) {
+    static long pack(int x, int z) {
         return (((long) x) << 32) | (z & 0xffffffffL);
     }
 

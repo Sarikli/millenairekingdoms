@@ -1,7 +1,7 @@
 # Millénaire Kingdoms
 
-> **1.2.5 - By Royal Decree.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.2.5) · [changelog](CHANGELOG.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
-> Fixes daily Royal Roads route-planning lag/timeouts on large kingdoms, syncs the Diplomacy tab's village-join kingdom selector with the viewed/selected kingdom, and prevents Virtual Economy surplus from overfilling Town Hall chests.
+> **1.2.5 - By Royal Decree.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.2.5) · [changelog](CHANGELOG.md) · [developer guide](docs/DEVELOPER_GUIDE.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
+> Fixes daily Royal Roads route-planning lag/timeouts on large kingdoms, enforces straight river bridges and strict village boundary exclusion, syncs the Diplomacy tab's village-join kingdom selector, and prevents Virtual Economy surplus from overfilling Town Hall chests.
 
 A medieval kingdom layer for [Millénaire](https://millenaire.org) villages: NPC kingdoms with their own capitals,
 player rulers, diplomacy, war and peace, conquest through native raids and persistent unattended strategic engagements, daily taxes paid into a capital
@@ -22,7 +22,7 @@ Addon generation hooks use original building plans to complete natural capitals;
 | Network protocol | 12 (compatible with 1.2.4 / 1.2.5) |
 | Languages | All 26 original Millénaire locales; new translations are AI/machine-assisted drafts pending native review |
 
-See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.md) and [architecture guide](docs/ARCHITECTURE.md).
+See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.md), [developer guide](docs/DEVELOPER_GUIDE.md), and [architecture guide](docs/ARCHITECTURE.md).
 
 ## Features
 
@@ -61,7 +61,7 @@ Existing per-world configuration values remain in effect until edited. Configura
 
 ## Installation
 
-Download **[millenairekingdoms-1.2.4.jar](https://github.com/Sarikli/millenairekingdoms/releases/download/1.2.4/millenairekingdoms-1.2.4.jar)** and install it alongside the original **Millénaire 9.1.1** with the versions above. Use the same addon/dependency versions on the server and all clients, removing older addon copies. See the [current player guide](docs/1.2.0_USER_GUIDE.md). Keep a whole-world pre-upgrade backup. Network protocol 12 requires matching 1.2.4 clients and servers. Existing native/political/financial formats remain supported; new road, march, and virtual economy stores use format 1 and are ignored/unreadable on older releases.
+Download **[millenairekingdoms-1.2.5.jar](https://github.com/Sarikli/millenairekingdoms/releases/download/1.2.5/millenairekingdoms-1.2.5.jar)** and install it alongside the original **Millénaire 9.1.1** with the versions above. Use the same addon/dependency versions on the server and all clients, removing older addon copies. See the [current player guide](docs/1.2.0_USER_GUIDE.md). Keep a whole-world pre-upgrade backup. Network protocol 12 is compatible across 1.2.4 and 1.2.5 clients and servers. Existing native/political/financial formats remain supported; road, march, and virtual economy stores use format 1 and are ignored/unreadable on pre-1.2.4 releases.
 
 On a dedicated server, the same two JARs must be installed on the server and on every client, because the kingdom
 screen is drawn on the client.

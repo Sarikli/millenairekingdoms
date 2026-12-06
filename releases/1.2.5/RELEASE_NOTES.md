@@ -18,3 +18,5 @@ Save-compatible and network-compatible (`protocol 12`) with `1.2.4` worlds and s
   - Paid background construction handoffs (`handoff`) now run before general buffer draining (`drain`) when a village loads, preventing surplus goods from blocking building upgrades.
   - Added a `25%` physical chest free-slot reserve (`freeSlotReservePercent = 25`, minimum `6` slots on full chests) so villagers can deposit crafted items, players can trade, and daily tax coins can fit.
   - Added a per-item simulated production cap (`maxItemStock = 128`, raised automatically when required by a pending village building project), lowered default `maxVirtualSlots` to `54`, and moderated resident-fallback gathering rates.
+- **Modular Architecture & Developer Guide:**
+  - Refactored large subsystems (`RoadPlanner`, `RoadPlacer`, `RoadService`, `KingdomScreen`, `VirtualEconomyService`, and `MarchRuntime`) into focused, single-responsibility modules and added [docs/DEVELOPER_GUIDE.md](../../docs/DEVELOPER_GUIDE.md) for contributors, with zero impact on existing saves or gameplay behavior.

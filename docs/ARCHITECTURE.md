@@ -14,12 +14,12 @@ Applies to 1.2.5, based on original Millénaire 9.1.1 / Minecraft 1.21.1 / NeoFo
 | Cargo and delivery | RoyalShipmentService/Store/Runtime/Persistence plus VirtualShipmentCargo | Fee, goods escrow, per-container movement, virtual unloaded buffers and cancellation proofs retain original identities. |
 | NPC economic intention | RoyalStrategyService/Store and RoyalNpcRuntime | Conditional metadata plans, not promised resources or completed construction. Loaded current physical validation precedes paid execution. |
 | Military operation | RaidOrderService, ConquestService, StrategicBattleService/Store | One original order owns either native dispatch (with optional By Player / Automatic fallback) or a committed strategic roll. Political receipts alone grant campaign credit. |
-| Royal Roads | RoadSavedData / RoadService / RoadPlanner / RoadPlacer / RoadRuntime | Chunk-free A* + Catmull-Rom planning and reusable river bridges; physical realization runs incrementally on naturally loaded chunks with a proximity-only builder NPC (`no chunk forcing`). |
-| Hybrid marches | MarchSavedData / MarchService / MarchRuntime | Caravans and bannered armies advance in the background and materialize only near players (`88`/`96` block hysteresis); banditry and wartime ambushes settle through `RoyalShipmentService.ambush` and `MarchService.defeat`. |
-| Unloaded virtual economy | VirtualEconomySavedData / VirtualEconomyService / VirtualEconomyRuntime / VirtualConstructionBoosts | Bounded round-robin simulation of `abstracted_production` and `requiredGoods` into a virtual Town Hall buffer, plus unloaded construction credit handed off one-way on chunk load. |
+| Royal Roads | RoadSavedData / RoadService (`RoadGateResolver`) / RoadPlanner (`RoadPathSmoother`, `RoadBridgeStraightener`, `RoadIndexSupport`) / RoadPlacer (`RoadBridgeBuilder`, `RoadTerrainScanner`) / RoadRuntime | Chunk-free A* + Catmull-Rom planning, strictly straight river bridges, and solid village boundary exclusion (`VillageFootprint`); physical realization runs incrementally on naturally loaded chunks with a proximity-only builder NPC (`no chunk forcing`). |
+| Hybrid marches | MarchSavedData / MarchService / MarchRuntime (`MarchCombatHandler`) | Caravans and bannered armies advance in the background and materialize only near players (`88`/`96` block hysteresis); banditry and wartime ambushes settle through `RoyalShipmentService.ambush` and `MarchService.defeat`. |
+| Unloaded virtual economy | VirtualEconomySavedData / VirtualEconomyService (`VirtualConstructionCredit`) / VirtualEconomyRuntime / VirtualConstructionBoosts | Bounded round-robin simulation of `abstracted_production` and `requiredGoods` into a virtual Town Hall buffer with reserved free physical chest slots, plus unloaded construction credit handed off one-way on chunk load. |
 | Historical facts | HistoryHooks/Recovery/Store | Causal UUIDs and immutable names/facts; no retroactive invented founding dates. Presentation (`ChronicleNarrator`) never changes stored facts. |
 | Discovery and atlas presentation | HistoryVisibility, AtlasViews/Colors | Authorized native settlements and durable colors; no ocean scanner/geometry worker. Old cache bytes are not reclaimed. |
-| UI/network | KingdomActions/Screens, payload codecs, client package (`KingdomRoyalTabs`) | Bound requests and main-thread server revalidation (Protocol `12`). Client snapshots/prices are not authority. |
+| UI/network | KingdomActions/Screens, payload codecs, client package (`KingdomScreen`, `KingdomCoreTabs`, `KingdomRoyalTabs`) | Bound requests and main-thread server revalidation (Protocol `12`). Client snapshots/prices are not authority. |
 
 ```mermaid
 flowchart LR
@@ -70,7 +70,7 @@ RoyalEconomicReservations and the capital lock prevent overlapping new money/car
 
 ## Persistence and compatibility
 
-| Format | 1.2.4 policy |
+| Format | 1.2.5 policy |
 | --- | --- |
 | Native 9.1.1 data | Original dependency and serializers unchanged |
 | Political registry 7 / HistoryEvent 1 | Existing supported readers/identities retained (`autoResolve` optional with safe `false` default) |
@@ -78,12 +78,12 @@ RoyalEconomicReservations and the capital lock prevent overlapping new money/car
 | Strategic war operation 1 / independent operation 2 | Persisted records; strict fields and frozen dice retained |
 | Payment 1 / construction order 5 / recovery audit 2 / shipment 1 | Unchanged financial/native protocols |
 | AtlasColors 1 and existing discovery | Retained bytes/visibility rules |
-| Network 12 | Matching 1.2.4 clients/servers required for raid mode toggle, Royal Roads actions, and synced road state |
+| Network 12 | Compatible across 1.2.4 and 1.2.5 clients/servers for raid mode toggle, Royal Roads actions, and synced road state |
 
 Whole-world backups precede upgrades. Reading old supported data is tested; downgrading a world containing new independent military records to 1.2.0 is not supported. Future/corrupt files must remain byte-preserved and block unsafe replay. Do not delete old journals, pending evidence or incompatible fields to obtain a passing test.
 
 ## Tests and contributor workflow
 
-[CONTRIBUTING](../CONTRIBUTING.md) gives actual build and selected isolated-pair commands. Domain tests deliberately control fixtures/rolls to test both outcomes and durable cuts. The original-native independent fixture separately spawns original villages/NPCs, removes its setup tickets and observes ordinary scheduler/default RNG decisions with zero players and real ticks. These are distinct from the preserved natural 300-day 1.2.0 observation and from graphical/online checks.
+[DEVELOPER_GUIDE](DEVELOPER_GUIDE.md) provides the package map, feature-to-class lookup table, and step-by-step extension recipes; [CONTRIBUTING](../CONTRIBUTING.md) gives actual build and selected isolated-pair commands. Domain tests deliberately control fixtures/rolls to test both outcomes and durable cuts. The original-native independent fixture separately spawns original villages/NPCs, removes its setup tickets and observes ordinary scheduler/default RNG decisions with zero players and real ticks. These are distinct from the preserved natural 300-day 1.2.0 observation and from graphical/online checks.
 
 Keep benchmark scope explicit: cold 5/50/500-capital metadata scheduling is not 500 populated villages or live inventory TPS. Useful treasury conversion measures the actual synchronous native-chunk durability path. Exact source/image hashes, failed attempts, pass lines and reopen receipts belong in verification, with the final engineering review recording limitations and deferred 1.3 work.

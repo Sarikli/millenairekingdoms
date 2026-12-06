@@ -15,6 +15,9 @@
   - Fixed unloaded village virtual buffers overfilling physical Town Hall chests on load and blocking villager crafting, player trading, tax coin delivery, and construction handoffs.
   - `VirtualEconomyRuntime` now hands off paid construction materials (`handoff`) before draining general surplus (`drain`).
   - Added a reserved empty-slot margin (`freeSlotReservePercent = 25`, minimum `6` slots on full chests) respected by both `capacitySlots` and physical `drain` (while still merging into partial stacks), lowered default `maxVirtualSlots` to `54`, capped simulated per-item production at `maxItemStock = 128` (automatically raised for active project requirements), and moderated resident-fallback production rates.
+- **Codebase modularization & developer onboarding (`docs/DEVELOPER_GUIDE.md`):**
+  - Split oversized classes into focused, single-responsibility package modules with zero gameplay, save-format, or network-protocol changes: `RoadGateResolver`, `RoadIndexSupport`, `RoadPathSmoother`, `RoadBridgeStraightener`, `RoadTerrainScanner`, and `RoadBridgeBuilder` in `roads`; `KingdomCoreTabs` in `client`; `VirtualConstructionCredit` in `virtualeconomy`; and `MarchCombatHandler` in `march`.
+  - Added `docs/DEVELOPER_GUIDE.md` covering layered package responsibilities, a feature-to-class lookup index, architectural invariants, and contributor recipes.
 - **Compatibility:**
   - Fully save-compatible and network-compatible (`KingdomNetwork` protocol `12`) with `1.2.4` worlds.
 

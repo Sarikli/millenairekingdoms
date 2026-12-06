@@ -74,8 +74,8 @@ public final class MarchRuntime {
     public static final String LEADER_TAG = "mk_march_leader";
     private static final int SYNC_INTERVAL = 10;
     private static final int LOOKAHEAD = 10;
-    private static final double CARAVAN_SPEED = 0.6, ARMY_SPEED = 0.7, FOLLOW_SPEED = 1.1, CHARGE_SPEED = 1.0;
-    private static final double MAX_FOLLOW_GAP = 32.0, STRIKE_RANGE = 2.4;
+    private static final double CARAVAN_SPEED = 0.6, ARMY_SPEED = 0.7, FOLLOW_SPEED = 1.1;
+    private static final double MAX_FOLLOW_GAP = 32.0;
     /** Leads break (and would drop an item) past 10 blocks; re-tie only within this range, untie beyond it. */
     private static final double LEASH_RANGE = 7.0;
     private static final RoadPlacer.RoadStyle WALK_STYLE = new RoadPlacer.RoadStyle(ModBlocks.PATH_GRAVEL.get(),
@@ -96,12 +96,7 @@ public final class MarchRuntime {
         }
     }
 
-    private static final Map<ResourceKey<Level>, Map<UUID, Squad>> ACTIVE = new ConcurrentHashMap<>();
-    /** Players already charged the army-attack reputation, per army (one penalty per player and army). */
-    private static final Map<UUID, java.util.Set<UUID>> ARMY_ATTACKERS = new ConcurrentHashMap<>();
-    private static final double FOE_RANGE = 32.0;
-    /** Enemy players who attacked a party; kept per march so the grudge survives the party re-forming. */
-    private static final Map<UUID, java.util.Set<ServerPlayer>> FOES = new ConcurrentHashMap<>();
+    static final Map<ResourceKey<Level>, Map<UUID, Squad>> ACTIVE = new ConcurrentHashMap<>();
     /** Extra observers that count as nearby players (server-side fake players such as automated test watchers). */
     private static final java.util.Set<ServerPlayer> WATCHERS = ConcurrentHashMap.newKeySet();
 
@@ -158,8 +153,7 @@ public final class MarchRuntime {
     public static void cleanupAllOnServerBoundary(MinecraftServer server) {
         ACTIVE.clear();
         WATCHERS.clear();
-        ARMY_ATTACKERS.clear();
-        FOES.clear();
+        MarchCombatHandler.clearTracking();
         if (server == null)
             return;
         for (ServerLevel level : server.getAllLevels())
@@ -494,9 +488,9 @@ public final class MarchRuntime {
         if (alive.isEmpty())
             return;
         Entity leader = alive.getFirst();
-        if (retaliate(level, m, squad, alive))
+        if (MarchCombatHandler.retaliate(level, m, alive))
             return;
-        if (squad.engagedWith != null && fight(level, m, squad, alive))
+        if (squad.engagedWith != null && MarchCombatHandler.fight(level, squad, alive))
             return;
         if (m.kind() == Kind.CARAVAN) {
             int next = m.nextStop();
@@ -590,78 +584,6 @@ public final class MarchRuntime {
         return null;
     }
 
-    /**
-     * Real roadside combat between materialized parties. Returns true while the fight continues (no marching).
-     * Each soldier charges the nearest living enemy and strikes within reach; deaths settle through
-     * {@link #onDeath}.
-     */
-    private static boolean fight(ServerLevel level, March m, Squad squad, List<Entity> alive) {
-        List<Entity> enemies = entities(level, squad.engagedWith);
-        if (enemies.isEmpty()) {
-            squad.engagedWith = null;
-            return false;
-        }
-        charge(level, alive, enemies);
-        return true;
-    }
-
-    /**
-     * A party attacked by an enemy player turns on them: every soldier of an army, or the caravan leader (the pack
-     * mules halt). Returns true while an attacker is still alive and within {@link #FOE_RANGE} of the party.
-     */
-    private static boolean retaliate(ServerLevel level, March m, Squad squad, List<Entity> alive) {
-        Entity leader = alive.getFirst();
-        var foes = FOES.get(m.id());
-        if (foes == null)
-            return false;
-        List<Entity> targets = new ArrayList<>();
-        for (ServerPlayer p : foes)
-            if (p.isAlive() && !p.isSpectator() && p.level() == level && p.distanceTo(leader) <= FOE_RANGE)
-                targets.add(p);
-        if (targets.isEmpty())
-            return false;
-        List<Entity> fighters = new ArrayList<>();
-        for (Entity e : alive) {
-            if (m.kind() == Kind.ARMY || e instanceof MillVillager)
-                fighters.add(e);
-            else if (e instanceof Mob mob)
-                mob.getNavigation().stop();
-        }
-        charge(level, fighters, targets);
-        return true;
-    }
-
-    private static void charge(ServerLevel level, List<Entity> alive, List<Entity> enemies) {
-        // Roadside blows are heavier than villager scuffles so a skirmish ends well before natural regeneration.
-        float damage = 8.0f;
-        for (Entity e : alive) {
-            if (!(e instanceof Mob mob))
-                continue;
-            Entity foe = enemies.stream().min(Comparator.comparingDouble(e::distanceToSqr)).orElse(null);
-            if (foe == null)
-                break;
-            if (e.distanceTo(foe) <= STRIKE_RANGE) {
-                mob.getNavigation().stop();
-                mob.getLookControl().setLookAt(foe);
-                mob.swing(InteractionHand.MAIN_HAND, true);
-                if (e instanceof MillVillager v) {
-                    var vt = ModCultures.getVillagerType(v.getVillagerTypeId());
-                    if (vt != null)
-                        damage = Math.clamp(6 + 2L * vt.baseAttackStrength(), 6, 16);
-                }
-                foe.hurt(level.damageSources().mobAttack(mob), damage);
-            } else if (!mob.getNavigation().moveTo(foe, CHARGE_SPEED) || e.distanceTo(foe) < 8.0) {
-                // Close in for the last few blocks directly (pathing between two crowded squads often stalls).
-                double dx = foe.getX() - e.getX(), dz = foe.getZ() - e.getZ(), d = Math.hypot(dx, dz);
-                if (d > 1e-3 && loaded(level, (int) Math.floor(e.getX() + dx / d), (int) Math.floor(e.getZ() + dz / d))) {
-                    double step = Math.min(1.0, d - 1.5);
-                    if (step > 0)
-                        mob.setPos(e.getX() + dx / d * step, foe.getY(), e.getZ() + dz / d * step);
-                }
-            }
-        }
-    }
-
     // ---------------------------------------------------------------- despawn
 
     /**
@@ -671,10 +593,8 @@ public final class MarchRuntime {
     public static void despawn(ServerLevel level, UUID march, boolean resume) {
         Map<UUID, Squad> squads = ACTIVE.get(level.dimension());
         Squad squad = squads == null ? null : squads.remove(march);
-        if (!resume) {
-            FOES.remove(march);
-            ARMY_ATTACKERS.remove(march);
-        }
+        if (!resume)
+            MarchCombatHandler.clearMarch(march);
         if (squad != null) {
 
             if (resume) {
@@ -718,178 +638,44 @@ public final class MarchRuntime {
         return e != null && e.isAlive() ? e : null;
     }
 
-    // ---------------------------------------------------------------- combat rules
+    // ---------------------------------------------------------------- combat rules (delegated to MarchCombatHandler)
 
     /** The kingdom an attacker fights for: a ruling player's kingdom, or the kingdom of an army entity. */
     static UUID allegiance(ServerLevel level, Entity attacker) {
-        if (attacker instanceof ServerPlayer player)
-            return KingdomSavedData.get(level).ruledBy(player.getUUID());
-        if (isMarchEntity(attacker) && attacker.getPersistentData().getBoolean(ARMY_TAG)) {
-            March m = MarchSavedData.get(level).march(marchId(attacker));
-            return m == null ? null : m.kingdom();
-        }
-        return null;
+        return MarchCombatHandler.allegiance(level, attacker);
     }
 
-    /**
-     * Enemies at war and foreign/independent players (banditry) may hurt a marching party; own-kingdom rulers,
-     * mobs and environmental damage are ignored.
-     */
     public static void onIncomingDamage(LivingIncomingDamageEvent event) {
-        LivingEntity victim = event.getEntity();
-        if (!(victim.level() instanceof ServerLevel level) || !isMarchEntity(victim))
-            return;
-        Entity attacker = event.getSource().getEntity();
-        if (!hostile(level, victim, attacker)) {
-            event.setCanceled(true);
-            return;
-        }
-        if (attacker instanceof ServerPlayer player) {
-            UUID marchId = marchId(victim);
-            FOES.computeIfAbsent(marchId, k -> ConcurrentHashMap.newKeySet()).add(player);
-            March m = MarchSavedData.get(level).march(marchId);
-            if (m != null && m.kind() == Kind.ARMY
-                    && ARMY_ATTACKERS.computeIfAbsent(marchId, k -> ConcurrentHashMap.newKeySet()).add(player.getUUID()))
-                punishArmyAttack(level, m, player);
-        }
+        MarchCombatHandler.onIncomingDamage(event);
     }
 
-    /** Attacking a kingdom's marching army is a grave offence: reputation loss at its source village and capital. */
     static void punishArmyAttack(ServerLevel level, March army, ServerPlayer player) {
-        int amount = MarchConfig.current().armyAttackReputation();
-        if (amount <= 0)
-            return;
-        var k = KingdomSavedData.get(level).kingdom(army.kingdom());
-        java.util.Set<UUID> villages = new java.util.LinkedHashSet<>(List.of(army.source()));
-        if (k != null)
-            villages.add(k.capital());
-        for (UUID id : villages) {
-            Village v = PoliticsService.village(level, id);
-            if (v != null)
-                v.addReputation(player.getUUID(), -amount);
-        }
-    }
-
-    private static boolean hostile(ServerLevel level, Entity victim, Entity attacker) {
-        March m = MarchSavedData.get(level).march(marchId(victim));
-        if (m == null || attacker == null)
-            return false;
-        UUID side = allegiance(level, attacker);
-        if (attacker instanceof ServerPlayer)
-            return !m.kingdom().equals(side);
-        return MarchService.atWar(KingdomSavedData.get(level), side, m.kingdom());
+        MarchCombatHandler.punishArmyAttack(level, army, player);
     }
 
     public static void onDeath(LivingDeathEvent event) {
-        LivingEntity victim = event.getEntity();
-        if (!(victim.level() instanceof ServerLevel level) || !isMarchEntity(victim))
-            return;
-        UUID marchId = marchId(victim);
-        var data = MarchSavedData.get(level);
-        March m = data.march(marchId);
-        Map<UUID, Squad> squads = ACTIVE.get(level.dimension());
-        Squad squad = squads == null ? null : squads.get(marchId);
-        unleash(victim);
-        if (squad != null) {
-            for (UUID id : squad.members) {
-                Entity e = level.getEntity(id);
-                if (e instanceof Mob mob && mob.getLeashHolder() == victim)
-                    unleash(mob);
-            }
-            squad.members.remove(victim.getUUID());
-        }
-        if (m == null)
-            return;
-        Entity killer = event.getSource().getEntity();
-        boolean enemy = hostile(level, victim, killer);
-        UUID killerAllegiance = enemy ? allegiance(level, killer) : null;
-        UUID side = killerAllegiance != null
-                && MarchService.atWar(KingdomSavedData.get(level), killerAllegiance, m.kingdom())
-                ? killerAllegiance : null;
-        UUID actorId = killer instanceof ServerPlayer player ? player.getUUID() : null;
-        String actorName = killer instanceof ServerPlayer player ? player.getScoreboardName() : "";
-        if (m.kind() == Kind.CARAVAN) {
-            if (enemy && killer instanceof ServerPlayer player)
-                punishCaravanKill(level, m, player);
-            if (enemy)
-                MarchService.ambushCaravan(level, m, victim.blockPosition(), side, true, actorId, actorName);
-            else
-                despawn(level, marchId, true); // Lost for other reasons: re-forms later from its last step.
-            return;
-        }
-        if (squad == null)
-            return;
-        long left = squad.members.stream().map(level::getEntity).filter(e -> e != null && e.isAlive()).count();
-        if (left > 0) {
-            if (enemy) {
-                // Casualties are permanent: a party that re-forms later never brings its dead back.
-                int before = Math.max(1, m.squad());
-                m.setSquad((int) left);
-                m.setStrength(Math.max(1L, Math.round(m.strength() * (double) left / before)));
-                data.setDirty();
-            }
-            return;
-        }
-        if (!enemy) {
-            despawn(level, marchId, true);
-            return;
-        }
-        UUID winnerMarch = isMarchEntity(killer) ? marchId(killer) : null;
-        if (winnerMarch != null) {
-            March winner = data.march(winnerMarch);
-            Squad ws = squads.get(winnerMarch);
-            if (winner != null && ws != null) {
-                long survivors = ws.members.stream().map(level::getEntity).filter(e -> e != null && e.isAlive()).count();
-                long scaled = Math.max(1L, Math.round(winner.strength() * (double) survivors / Math.max(1, ws.initial)));
-                winner.setStrength(scaled);
-                winner.setSquad((int) Math.max(1, survivors));
-                ws.engagedWith = null;
-                data.setDirty();
-            }
-        }
-        MarchService.defeat(level, m, side, winnerMarch, killer instanceof ServerPlayer ? "KILLED_BY_PLAYER" : "ROADSIDE_BATTLE",
-                Map.of(), victim.blockPosition(), actorId, actorName);
+        MarchCombatHandler.onDeath(event);
     }
 
-    /**
-     * Killing a kingdom's caravan mule or leader costs the player reputation in the caravan's source and destination
-     * villages and in the owning kingdom's capital (each village once).
-     */
     static void punishCaravanKill(ServerLevel level, March caravan, ServerPlayer player) {
-        int amount = MarchConfig.current().caravanKillReputation();
-        if (amount <= 0)
-            return;
-        var k = KingdomSavedData.get(level).kingdom(caravan.kingdom());
-        java.util.Set<UUID> villages = new java.util.LinkedHashSet<>(List.of(caravan.source(), caravan.destination()));
-        if (k != null)
-            villages.add(k.capital());
-        for (UUID id : villages) {
-            Village v = PoliticsService.village(level, id);
-            if (v != null)
-                v.addReputation(player.getUUID(), -amount);
-        }
+        MarchCombatHandler.punishCaravanKill(level, caravan, player);
     }
 
-    /** Marching parties never drop loot or equipment; ambushed cargo is dropped by the settlement itself. */
     public static void onDrops(LivingDropsEvent event) {
-        if (isMarchEntity(event.getEntity()))
-            event.setCanceled(true);
+        MarchCombatHandler.onDrops(event);
     }
 
-    /** No trading with, riding, leashing or opening a marching party. */
     public static void onInteract(PlayerInteractEvent.EntityInteract event) {
-        if (isMarchEntity(event.getTarget()))
-            event.setCanceled(true);
+        MarchCombatHandler.onInteract(event);
     }
 
     public static void onInteractSpecific(PlayerInteractEvent.EntityInteractSpecific event) {
-        if (isMarchEntity(event.getTarget()))
-            event.setCanceled(true);
+        MarchCombatHandler.onInteractSpecific(event);
     }
 
     // ---------------------------------------------------------------- helpers
 
-    private static boolean loaded(ServerLevel level, int x, int z) {
+    static boolean loaded(ServerLevel level, int x, int z) {
         return level.hasChunk(SectionPos.blockToSectionCoord(x), SectionPos.blockToSectionCoord(z));
     }
 
