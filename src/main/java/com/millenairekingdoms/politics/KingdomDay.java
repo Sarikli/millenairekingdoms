@@ -93,6 +93,11 @@ public final class KingdomDay {
             LOGGER.error("[Kingdoms] Daily road construction of day {} failed; remaining progress continues tomorrow.",
                     day, e);
         }
+        try {
+            com.millenairekingdoms.feudal.LoyaltyService.stepDay(level, data, day);
+        } catch (RuntimeException e) {
+            LOGGER.error("[Kingdoms] Daily feudal loyalty update of day {} failed; next day evaluates again.", day, e);
+        }
         return true;
     }
 }

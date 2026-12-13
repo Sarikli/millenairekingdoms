@@ -107,6 +107,7 @@ public final class ConquestTestMod {
             event.register(RoadGameTests.class);
             event.register(MarchGameTests.class);
             event.register(VirtualEconomyGameTests.class);
+            event.register(FeudalGameTests.class);
         });
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOW, false,
                 net.neoforged.neoforge.event.tick.LevelTickEvent.Post.class, event -> {
@@ -151,6 +152,7 @@ public final class ConquestTestMod {
             // economy suite opts into virtual cargo.
             com.millenairekingdoms.virtualeconomy.VirtualEconomyConfig.SHIPMENTS.set(
                     Boolean.getBoolean("kingdoms.tests.virtualEconomy"));
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(Boolean.getBoolean("kingdoms.tests.feudal"));
             System.out.println("KINGDOMS_TESTS: scheduled NPC autonomy=" + AutonomyConfig.current().autonomy()
                     + ", founding disabled for the isolated test world");
             System.out.println("KINGDOMS_TESTS: scheduled existing construction tracking=" + liveConstruction);

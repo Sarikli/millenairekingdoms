@@ -61,20 +61,59 @@ public final class EconomyService {
      * villages pay no one.
      */
     public static long dailyIncome(ServerLevel level, KingdomSavedData data, UUID kingdomId) {
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        var feudalData = feudalCfg.enabled() ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        return dailyIncome(level, data, feudalData, kingdomId);
+    }
+
+    public static long dailyIncome(ServerLevel level, KingdomSavedData data,
+            com.millenairekingdoms.feudal.FeudalSavedData feudalData, UUID kingdomId) {
         Kingdom kingdom = data.kingdom(kingdomId);
         if (kingdom == null || kingdom.fallen() || !kingdom.active())
             return 0;
-        long income = 0;
         var roadCfg = com.millenairekingdoms.roads.RoadConfig.current();
         java.util.Set<UUID> connected = roadCfg.enabled()
                 ? com.millenairekingdoms.roads.RoadSavedData.get(level).connectedToCapital(data, kingdomId)
                 : java.util.Set.of();
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        long income = 0;
         for (UUID member : data.members(kingdomId)) {
-            income += (long) centerLevel(PoliticsService.village(level, member)) * DENIERS_PER_LEVEL;
-            if (connected.contains(member))
-                income += roadCfg.connectedVillageDailyBonus();
+            income += memberDailyIncome(level, data, kingdom, member, connected, roadCfg, feudalData, feudalCfg);
         }
         return income;
+    }
+
+    /** Daily denier contribution of a single member village to its kingdom, scaled by feudal tax efficiency. */
+    public static long memberDailyIncome(ServerLevel level, KingdomSavedData data, UUID kingdomId, UUID member) {
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        var feudalData = feudalCfg.enabled() ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        return memberDailyIncome(level, data, feudalData, kingdomId, member);
+    }
+
+    public static long memberDailyIncome(ServerLevel level, KingdomSavedData data,
+            com.millenairekingdoms.feudal.FeudalSavedData feudalData, UUID kingdomId, UUID member) {
+        Kingdom kingdom = data == null || kingdomId == null ? null : data.kingdom(kingdomId);
+        if (kingdom == null || kingdom.fallen() || !kingdom.active() || !kingdomId.equals(data.owner(member)))
+            return 0L;
+        var roadCfg = com.millenairekingdoms.roads.RoadConfig.current();
+        java.util.Set<UUID> connected = roadCfg.enabled()
+                ? com.millenairekingdoms.roads.RoadSavedData.get(level).connectedToCapital(data, kingdomId)
+                : java.util.Set.of();
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        return memberDailyIncome(level, data, kingdom, member, connected, roadCfg, feudalData, feudalCfg);
+    }
+
+    public static long memberDailyIncome(ServerLevel level, KingdomSavedData data, Kingdom kingdom, UUID member,
+            java.util.Set<UUID> connected, com.millenairekingdoms.roads.RoadConfig.Settings roadCfg,
+            com.millenairekingdoms.feudal.FeudalSavedData feudalData,
+            com.millenairekingdoms.feudal.FeudalConfig.Settings feudalCfg) {
+        long raw = (long) centerLevel(PoliticsService.village(level, member)) * DENIERS_PER_LEVEL
+                + (connected.contains(member) ? roadCfg.connectedVillageDailyBonus() : 0L);
+        if (feudalCfg == null || !feudalCfg.enabled() || kingdom == null || member.equals(kingdom.capital()))
+            return raw;
+        double eff = com.millenairekingdoms.feudal.AuthorityService.taxEfficiency(
+                level, data, feudalData, kingdom.id(), member, Math.max(0L, data.day()), feudalCfg);
+        return Math.round(raw * eff);
     }
 
     /**

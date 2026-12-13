@@ -37,6 +37,7 @@ public final class CapitalConfig {
         com.millenairekingdoms.march.MarchConfig.define(b);
         com.millenairekingdoms.virtualeconomy.VirtualEconomyConfig.define(b);
         com.millenairekingdoms.atlas.AtlasConfig.define(b);
+        com.millenairekingdoms.feudal.FeudalConfig.define(b);
         SPEC = b.build();
     }
 

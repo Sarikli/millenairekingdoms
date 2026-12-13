@@ -77,7 +77,10 @@ public final class RoadPlanner {
     private static final double DEEP_WATER_COST_MULTIPLIER = 24.0;
     private static final int DEEP_WATER_DEPTH = 5;
     /** Cost discount when riding along an existing road/bridge instead of building a parallel span. */
-    private static final double EXISTING_ROAD_COST_MULTIPLIER = 0.85;
+    private static final double EXISTING_ROAD_COST_MULTIPLIER = 0.55;
+    /** Cost penalty for running parallel within {@link #PARALLEL_ROAD_EXCLUSION_RADIUS} of an existing road off-center. */
+    private static final double PARALLEL_ROAD_COST_MULTIPLIER = 6.0;
+    private static final int PARALLEL_ROAD_EXCLUSION_RADIUS = 12;
 
     /** Matched span along a previously planned/built road segment for A* edge {@code (x1,z1)->(x2,z2)}. */
     public record EdgeMatch(int segmentIndex, int startStep, int endStep) {}
@@ -103,6 +106,14 @@ public final class RoadPlanner {
         };
 
         boolean mightBeNear(int x, int z, int radius);
+
+        default boolean isNearPoint(int x, int z, int radius) {
+            return false;
+        }
+
+        default boolean isParallelNear(int x1, int z1, int x2, int z2, int radius) {
+            return false;
+        }
 
         EdgeMatch matchEdge(int x1, int z1, int x2, int z2, int radius,
                 int minStepDelta, int maxStepDelta, int preferredSegIdx);
@@ -133,6 +144,16 @@ public final class RoadPlanner {
         @Override
         public boolean mightBeNear(int x, int z, int radius) {
             return support.mightBeNear(x, z, radius);
+        }
+
+        @Override
+        public boolean isNearPoint(int x, int z, int radius) {
+            return support.isNearPoint(x, z, radius);
+        }
+
+        @Override
+        public boolean isParallelNear(int x1, int z1, int x2, int z2, int radius) {
+            return support.isParallelNear(x1, z1, x2, z2, radius);
         }
 
         @Override
@@ -255,14 +276,30 @@ public final class RoadPlanner {
             return middle;
         }
 
-        List<Waypoint> combined = new ArrayList<>(middle.waypoints().size() + 2);
+        List<Waypoint> combined = new ArrayList<>(middle.waypoints().size() + 16);
         Waypoint sT = new Waypoint(startThresh.getX(), startThresh.getZ());
         Waypoint eT = new Waypoint(endThresh.getX(), endThresh.getZ());
         combined.add(sT);
+        Waypoint firstMid = middle.waypoints().getFirst();
+        EdgeMatch startMatch = er != ExistingRoadQuery.NONE
+                ? er.matchEdge(sT.x(), sT.z(), firstMid.x(), firstMid.z(), 4, 1, 80, -1)
+                : null;
+        if (startMatch != null) {
+            RoadPathSmoother.appendStepRange(
+                    combined, er.segmentSteps(startMatch.segmentIndex()), startMatch.startStep(), startMatch.endStep());
+        }
         for (Waypoint w : middle.waypoints()) {
             if (combined.getLast().x() != w.x() || combined.getLast().z() != w.z()) {
                 combined.add(w);
             }
+        }
+        Waypoint lastMid = combined.getLast();
+        EdgeMatch endMatch = er != ExistingRoadQuery.NONE
+                ? er.matchEdge(lastMid.x(), lastMid.z(), eT.x(), eT.z(), 4, 1, 80, -1)
+                : null;
+        if (endMatch != null) {
+            RoadPathSmoother.appendStepRange(
+                    combined, er.segmentSteps(endMatch.segmentIndex()), endMatch.startStep(), endMatch.endStep());
         }
         if (combined.getLast().x() != eT.x() || combined.getLast().z() != eT.z()) {
             combined.add(eT);
@@ -386,9 +423,9 @@ public final class RoadPlanner {
 
         long seed = (((long) startX * 341873128712L) ^ ((long) endZ * 132897987541L));
 
-        int snapRadius = Math.max(4, (gridStep / 2) + 2);
+        int snapRadius = Math.max(6, gridStep + 2);
         int minStepDelta = Math.max(2, gridStep / 2);
-        int maxStepDelta = gridStep * 3 + snapRadius * 2;
+        int maxStepDelta = gridStep * 4 + snapRadius * 2;
 
         PLAN_CALLS.incrementAndGet();
         int[] expansionsOut = new int[1];
@@ -422,7 +459,7 @@ public final class RoadPlanner {
             }
         } else {
             List<Waypoint> smoothed = RoadPathSmoother.smoothPath(
-                    rawPath, gridStep, seed, biomeQuery, heightQuery, fp, true);
+                    rawPath, gridStep, seed, biomeQuery, heightQuery, fp, er, true);
             steps = rasterize8Connected(smoothed);
             if (!isRouteOceanFree(steps, biomeQuery)
                     || (fp != FootprintQuery.NONE && footprintIntrusion(steps, fp) > rawFootprint)) {
@@ -434,7 +471,7 @@ public final class RoadPlanner {
         }
 
         steps = RoadBridgeStraightener.straightenWaterCrossings(
-                steps, biomeQuery, heightQuery, fp, cfg.maxBridgeWidth());
+                steps, biomeQuery, heightQuery, fp, er, cfg.maxBridgeWidth());
 
         int length = steps.size();
         int maxAllowedPath = Math.max(cfg.maxSegmentDistance(), (int) Math.round(cfg.maxSegmentDistance() * 2.1));
@@ -533,6 +570,7 @@ public final class RoadPlanner {
             int cz = startZ + curr.gz * gridStep;
             int currHeight = cachedHeight(heightCache, heightQuery, cx, cz);
             boolean currNearRoad = hasExisting && existingRoads.mightBeNear(cx, cz, snapRadius);
+            boolean currInParallelBand = hasExisting && existingRoads.isNearPoint(cx, cz, PARALLEL_ROAD_EXCLUSION_RADIUS);
             boolean currOutsideFp = footprint == FootprintQuery.NONE || !footprint.blocked(cx, cz);
 
             for (int dgx = -1; dgx <= 1; dgx++) {
@@ -608,6 +646,11 @@ public final class RoadPlanner {
                             mult = Math.max(mult, DEEP_WATER_COST_MULTIPLIER);
                         else if (water > 0)
                             mult = Math.max(mult, WATER_COST_MULTIPLIER);
+
+                        if (currInParallelBand && existingRoads.isParallelNear(
+                                cx, cz, nx, nz, PARALLEL_ROAD_EXCLUSION_RADIUS)) {
+                            mult = Math.max(mult, PARALLEL_ROAD_COST_MULTIPLIER);
+                        }
 
                         if (footprint != FootprintQuery.NONE && (footprint.blocked(nx, nz) || footprint.blocked(mx, mz)))
                             mult *= FOOTPRINT_COST_MULTIPLIER;

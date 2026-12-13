@@ -137,6 +137,7 @@ public final class RoadPlacer {
         }
 
         Map<Long, Integer> newlyPlacedDryY = new LinkedHashMap<>();
+        Set<Long> adoptedExistingCols = new HashSet<>();
         int placed = 0;
         int i = 0;
 
@@ -250,18 +251,21 @@ public final class RoadPlacer {
             }
             int targetY = computeClampedDryStepY(level, segment, steps, i, rawY, baseStyle, villages, colCache);
             placed += realizeDryStep(level, segment, steps, i, targetY, baseStyle, villages, colCache,
-                    coreStepCoords, newlyPlacedDryY);
+                    coreStepCoords, newlyPlacedDryY, adoptedExistingCols);
             segment.setRealizedY(i, targetY);
             segment.markStepRealized(i);
             segment.markChunkRealized(
                     ChunkPos.asLong(SectionPos.blockToSectionCoord(wp.x()), SectionPos.blockToSectionCoord(wp.z())),
                     segment.completedBlocks());
-            newlyDrySteps.add(i);
+            if (!adoptedExistingCols.contains(pack(wp.x(), wp.z()))) {
+                newlyDrySteps.add(i);
+            }
             i++;
         }
 
         if (!newlyDrySteps.isEmpty()) {
-            placeAlongRoadTransitionSlabs(level, segment, steps, newlyDrySteps, baseStyle, villages);
+            placeAlongRoadTransitionSlabs(
+                    level, segment, steps, newlyDrySteps, baseStyle, villages, adoptedExistingCols);
         }
         return placed;
     }
@@ -327,8 +331,19 @@ public final class RoadPlacer {
 
     static int computeClampedDryStepY(ServerLevel level, RoadSegment segment, List<Waypoint> steps,
             int i, int rawY, RoadStyle baseStyle, Collection<Village> villages, Map<Long, ColumnInfo> colCache) {
+        Waypoint curW = steps.get(i);
+        ColumnInfo curInfo = RoadTerrainScanner.inspectColumn(
+                level, colCache, curW.x(), curW.z(), baseStyle, villages);
+        if (curInfo != null && !curInfo.ocean() && !curInfo.lava() && !curInfo.water()) {
+            BlockState curTop = level.getBlockState(new BlockPos(curW.x(), curInfo.groundY(), curW.z()));
+            if (RoadTerrainScanner.isExistingDryRoadState(curTop, baseStyle)
+                    || RoadTerrainScanner.isBridgeDeckBlock(curTop, baseStyle)) {
+                return curInfo.groundY();
+            }
+        }
+
         int targetY = rawY;
-        int lookMax = Math.min(steps.size() - 1, i + 8);
+        int lookMax = Math.min(steps.size() - 1, i + 12);
         for (int k = i + 1; k <= lookMax; k++) {
             int dist = k - i;
             int ky = segment.getRealizedY(k);
@@ -365,6 +380,13 @@ public final class RoadPlacer {
     static int realizeDryStep(ServerLevel level, RoadSegment segment, List<Waypoint> steps,
             int i, int centerY, RoadStyle baseStyle, Collection<Village> villages, Map<Long, ColumnInfo> colCache,
             Set<Long> coreStepCoords, Map<Long, Integer> newlyPlacedDryY) {
+        return realizeDryStep(level, segment, steps, i, centerY, baseStyle, villages, colCache,
+                coreStepCoords, newlyPlacedDryY, null);
+    }
+
+    static int realizeDryStep(ServerLevel level, RoadSegment segment, List<Waypoint> steps,
+            int i, int centerY, RoadStyle baseStyle, Collection<Village> villages, Map<Long, ColumnInfo> colCache,
+            Set<Long> coreStepCoords, Map<Long, Integer> newlyPlacedDryY, Set<Long> adoptedExistingCols) {
         Waypoint p = steps.get(i);
         Waypoint prev = i > 0 ? steps.get(i - 1) : p;
         Waypoint next = i + 1 < steps.size() ? steps.get(i + 1) : p;
@@ -392,7 +414,8 @@ public final class RoadPlacer {
                 if (!isCenter && newlyPlacedDryY.containsKey(colKey))
                     continue;
 
-                int placedY = placeDryColumn(level, bx, bz, baseStyle, villages, colCache, centerY, !isCenter);
+                int placedY = placeDryColumn(
+                        level, bx, bz, baseStyle, villages, colCache, centerY, !isCenter, adoptedExistingCols);
                 if (placedY != Integer.MIN_VALUE) {
                     placed++;
                     newlyPlacedDryY.put(colKey, placedY);
@@ -416,12 +439,24 @@ public final class RoadPlacer {
     }
 
     private static int placeDryColumn(ServerLevel level, int x, int z, RoadStyle baseStyle, Collection<Village> villages,
-            Map<Long, ColumnInfo> colCache, int referenceY, boolean lateralEdge) {
+            Map<Long, ColumnInfo> colCache, int referenceY, boolean lateralEdge, Set<Long> adoptedExistingCols) {
         ColumnInfo info = RoadTerrainScanner.inspectColumn(level, colCache, x, z, baseStyle, villages);
         if (info == null || info.ocean() || info.lava() || info.protectedCol() || info.water())
             return Integer.MIN_VALUE;
 
         BlockState topState = level.getBlockState(new BlockPos(x, info.groundY(), z));
+        boolean existingConstructedRoad = RoadTerrainScanner.isExistingDryRoadState(topState, baseStyle)
+                || RoadTerrainScanner.isBridgeDeckBlock(topState, baseStyle);
+        if (existingConstructedRoad) {
+            if (adoptedExistingCols != null)
+                adoptedExistingCols.add(pack(x, z));
+            if (lateralEdge)
+                return Integer.MIN_VALUE;
+            clearExistingRoadFoliageOnly(
+                    level, x, z, info.groundY(), info.groundY() + RoadTerrainScanner.HEADROOM_HEIGHT, villages);
+            return info.groundY();
+        }
+
         boolean topIsRoad = RoadTerrainScanner.isRoadLayer(topState, baseStyle);
         if (lateralEdge) {
             if (topIsRoad && referenceY != Integer.MIN_VALUE && Math.abs(info.groundY() - referenceY) <= 2)
@@ -443,7 +478,7 @@ public final class RoadPlacer {
 
         BlockState existing = level.getBlockState(groundPos);
         int clearTopY = Math.max(info.groundY(), targetY) + RoadTerrainScanner.HEADROOM_HEIGHT;
-        clearColumnCutAndHeadroom(level, x, z, targetY, clearTopY, villages);
+        clearColumnCutAndHeadroom(level, x, z, targetY, clearTopY, villages, !lateralEdge);
 
         RoadStyle localStyle = styleForPos(level, groundPos, baseStyle);
         if (!RoadTerrainScanner.isBridgeDeckBlock(existing, localStyle)) {
@@ -466,8 +501,26 @@ public final class RoadPlacer {
         }
     }
 
-    private static void clearColumnCutAndHeadroom(
+    private static void clearExistingRoadFoliageOnly(
             ServerLevel level, int x, int z, int roadY, int clearTopY, Collection<Village> villages) {
+        for (int y = roadY + 1; y <= clearTopY; y++) {
+            BlockPos above = new BlockPos(x, y, z);
+            if (RoadTerrainScanner.isProtected(level, above, villages))
+                continue;
+            BlockState st = level.getBlockState(above);
+            if (st.isAir() || st.getBlock() instanceof SlabBlock
+                    || RoadTerrainScanner.isWaterOrAquaticFluid(level, above))
+                continue;
+            if (RoadTerrainScanner.isNaturalLog(level, above, villages)) {
+                RoadTerrainScanner.fellNaturalTree(level, above, villages);
+            } else if (RoadTerrainScanner.isClearableFoliage(st)) {
+                level.setBlock(above, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+        }
+    }
+
+    private static void clearColumnCutAndHeadroom(ServerLevel level, int x, int z, int roadY, int clearTopY,
+            Collection<Village> villages, boolean clearMilestones) {
         for (int y = roadY + 1; y <= clearTopY; y++) {
             BlockPos above = new BlockPos(x, y, z);
             if (RoadTerrainScanner.isProtected(level, above, villages))
@@ -479,7 +532,8 @@ public final class RoadPlacer {
                 RoadTerrainScanner.fellNaturalTree(level, above, villages);
             } else if (RoadTerrainScanner.isClearableFoliage(st)
                     || RoadTerrainScanner.isShavableNaturalBlock(st)
-                    || st.is(Blocks.COBBLESTONE_WALL) || st.is(Blocks.OAK_FENCE) || st.is(Blocks.LANTERN)) {
+                    || (clearMilestones && (st.is(Blocks.COBBLESTONE_WALL)
+                            || st.is(Blocks.OAK_FENCE) || st.is(Blocks.LANTERN)))) {
                 level.setBlock(above, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
             }
         }
@@ -500,6 +554,12 @@ public final class RoadPlacer {
 
     static void placeAlongRoadTransitionSlabs(ServerLevel level, RoadSegment segment, List<Waypoint> steps,
             List<Integer> newlyDrySteps, RoadStyle baseStyle, Collection<Village> villages) {
+        placeAlongRoadTransitionSlabs(level, segment, steps, newlyDrySteps, baseStyle, villages, null);
+    }
+
+    static void placeAlongRoadTransitionSlabs(ServerLevel level, RoadSegment segment, List<Waypoint> steps,
+            List<Integer> newlyDrySteps, RoadStyle baseStyle, Collection<Village> villages,
+            Set<Long> adoptedExistingCols) {
         Set<Integer> candidates = new HashSet<>();
         for (int i : newlyDrySteps) {
             for (int k = i - 2; k <= i + 2; k++) {
@@ -508,6 +568,9 @@ public final class RoadPlacer {
             }
         }
         for (int k : candidates) {
+            Waypoint w = steps.get(k);
+            if (adoptedExistingCols != null && adoptedExistingCols.contains(pack(w.x(), w.z())))
+                continue;
             int y = segment.getRealizedY(k);
             if (y == Integer.MIN_VALUE)
                 continue;
@@ -517,7 +580,6 @@ public final class RoadPlacer {
             boolean riseBehind = prevY == y + 1 && nextY == y;
             if (!riseAhead && !riseBehind)
                 continue;
-            Waypoint w = steps.get(k);
             Waypoint toward = steps.get(riseAhead ? k + 1 : k - 1);
             int fx = Integer.signum(toward.x() - w.x());
             int fz = Integer.signum(toward.z() - w.z());
@@ -525,6 +587,8 @@ public final class RoadPlacer {
             for (int[] c : cols) {
                 int bx = w.x() + c[0];
                 int bz = w.z() + c[1];
+                if (adoptedExistingCols != null && adoptedExistingCols.contains(pack(bx, bz)))
+                    continue;
                 if (!level.hasChunk(SectionPos.blockToSectionCoord(bx), SectionPos.blockToSectionCoord(bz)))
                     continue;
                 BlockPos below = new BlockPos(bx, y, bz);

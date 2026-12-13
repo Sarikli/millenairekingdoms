@@ -1,0 +1,465 @@
+package com.millenairekingdoms.feudal;
+
+import com.millenairekingdoms.kingdom.KingdomSavedData;
+import com.millenairekingdoms.kingdom.KingdomSavedData.Pair;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.saveddata.SavedData;
+
+/**
+ * Independently versioned SavedData store ({@code data/millenairekingdoms_feudal.dat}) for 1.3.0 Feudalism and
+ * Diplomacy. Kept separate from {@link KingdomSavedData} so existing 1.2.x saves upgrade cleanly without migration risk.
+ */
+public final class FeudalSavedData extends SavedData {
+    public static final String NAME = "millenairekingdoms_feudal";
+    public static final int FORMAT = 1;
+
+    public record VillageLoyaltyState(UUID villageId, UUID ownerKingdomId, int loyalty, int integrationDays,
+            long taxReliefUntilDay, long lastRaidLossDay, UUID governingFiefId) {
+        public VillageLoyaltyState {
+            Objects.requireNonNull(villageId, "villageId");
+            Objects.requireNonNull(ownerKingdomId, "ownerKingdomId");
+            loyalty = Math.clamp(loyalty, 0, 100);
+            integrationDays = Math.max(0, integrationDays);
+        }
+
+        public boolean isTaxReliefActive(long currentDay) {
+            return taxReliefUntilDay >= 0L && currentDay >= 0L && currentDay <= taxReliefUntilDay;
+        }
+
+        public boolean hasRecentRaidLoss(long currentDay, int memoryDays) {
+            return lastRaidLossDay >= 0L && currentDay >= lastRaidLossDay
+                    && (currentDay - lastRaidLossDay) < Math.max(0, memoryDays);
+        }
+    }
+
+    public record Fief(UUID id, UUID kingdomId, UUID seatVillageId, String name, Set<UUID> attachedVillages,
+            long createdDay) {
+        public Fief {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(kingdomId, "kingdomId");
+            Objects.requireNonNull(seatVillageId, "seatVillageId");
+            name = name == null ? "" : name;
+            LinkedHashSet<UUID> clean = new LinkedHashSet<>();
+            if (attachedVillages != null) {
+                for (UUID v : attachedVillages) {
+                    if (v != null && !v.equals(seatVillageId))
+                        clean.add(v);
+                }
+            }
+            attachedVillages = Set.copyOf(clean);
+        }
+    }
+
+    public record VassalContract(UUID vassalKingdomId, UUID suzerainKingdomId, int tributePercent, long startDay,
+            long lastTributeDay) {
+        public VassalContract {
+            Objects.requireNonNull(vassalKingdomId, "vassalKingdomId");
+            Objects.requireNonNull(suzerainKingdomId, "suzerainKingdomId");
+            tributePercent = Math.clamp(tributePercent, 0, 100);
+        }
+    }
+
+    public record CrownClaim(UUID claimantKingdomId, UUID targetKingdomId, UUID formerCapitalId, long createdDay,
+            long expiresDay, String reason) {
+        public CrownClaim {
+            Objects.requireNonNull(claimantKingdomId, "claimantKingdomId");
+            Objects.requireNonNull(targetKingdomId, "targetKingdomId");
+            Objects.requireNonNull(formerCapitalId, "formerCapitalId");
+            reason = reason == null ? "" : reason;
+        }
+    }
+
+    public record DefensivePact(Pair kingdoms, long createdDay, long expiresDay) {
+        public DefensivePact {
+            Objects.requireNonNull(kingdoms, "kingdoms");
+        }
+    }
+
+    private record DirectedPair(UUID from, UUID to) {}
+
+    private long lastProcessedDay = -1L;
+    private final Map<UUID, VillageLoyaltyState> villages = new LinkedHashMap<>();
+    private final Map<UUID, Fief> fiefs = new LinkedHashMap<>();
+    private final Map<UUID, VassalContract> vassals = new LinkedHashMap<>();
+    private final Map<DirectedPair, CrownClaim> claims = new LinkedHashMap<>();
+    private final Map<Pair, DefensivePact> pacts = new LinkedHashMap<>();
+
+    public FeudalSavedData() {}
+
+    public static FeudalSavedData get(ServerLevel level) {
+        return level.getDataStorage().computeIfAbsent(
+                new SavedData.Factory<>(FeudalSavedData::new, FeudalSavedData::load, null),
+                NAME);
+    }
+
+    public long lastProcessedDay() {
+        return lastProcessedDay;
+    }
+
+    public void setLastProcessedDay(long day) {
+        if (this.lastProcessedDay != day) {
+            this.lastProcessedDay = day;
+            setDirty();
+        }
+    }
+
+    public VillageLoyaltyState villageState(UUID villageId) {
+        return villageId == null ? null : villages.get(villageId);
+    }
+
+    public void putVillageState(VillageLoyaltyState state) {
+        Objects.requireNonNull(state, "state");
+        villages.put(state.villageId(), state);
+        setDirty();
+    }
+
+    public VillageLoyaltyState removeVillageState(UUID villageId) {
+        if (villageId == null)
+            return null;
+        VillageLoyaltyState removed = villages.remove(villageId);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<VillageLoyaltyState> allVillageStates() {
+        return List.copyOf(villages.values());
+    }
+
+    public Fief fief(UUID fiefId) {
+        return fiefId == null ? null : fiefs.get(fiefId);
+    }
+
+    public List<Fief> fiefsForKingdom(UUID kingdomId) {
+        if (kingdomId == null)
+            return List.of();
+        List<Fief> out = new ArrayList<>();
+        for (Fief f : fiefs.values()) {
+            if (kingdomId.equals(f.kingdomId()))
+                out.add(f);
+        }
+        return List.copyOf(out);
+    }
+
+    /** Returns the Fief governing {@code villageId} within {@code kingdomId} (as seat or attached member), or null. */
+    public Fief fiefGoverningVillage(UUID kingdomId, UUID villageId) {
+        if (kingdomId == null || villageId == null)
+            return null;
+        VillageLoyaltyState state = villages.get(villageId);
+        if (state != null && state.governingFiefId() != null && kingdomId.equals(state.ownerKingdomId())) {
+            Fief linked = fiefs.get(state.governingFiefId());
+            if (linked != null && kingdomId.equals(linked.kingdomId())
+                    && (villageId.equals(linked.seatVillageId()) || linked.attachedVillages().contains(villageId))) {
+                return linked;
+            }
+        }
+        for (Fief f : fiefs.values()) {
+            if (kingdomId.equals(f.kingdomId())
+                    && (villageId.equals(f.seatVillageId()) || f.attachedVillages().contains(villageId))) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    public void putFief(Fief fief) {
+        Objects.requireNonNull(fief, "fief");
+        fiefs.put(fief.id(), fief);
+        setDirty();
+    }
+
+    public Fief removeFief(UUID fiefId) {
+        if (fiefId == null)
+            return null;
+        Fief removed = fiefs.remove(fiefId);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<Fief> allFiefs() {
+        return List.copyOf(fiefs.values());
+    }
+
+    public VassalContract vassalContract(UUID vassalKingdomId) {
+        return vassalKingdomId == null ? null : vassals.get(vassalKingdomId);
+    }
+
+    public List<VassalContract> vassalsOf(UUID suzerainKingdomId) {
+        if (suzerainKingdomId == null)
+            return List.of();
+        List<VassalContract> out = new ArrayList<>();
+        for (VassalContract vc : vassals.values()) {
+            if (suzerainKingdomId.equals(vc.suzerainKingdomId()))
+                out.add(vc);
+        }
+        return List.copyOf(out);
+    }
+
+    public void putVassalContract(VassalContract contract) {
+        Objects.requireNonNull(contract, "contract");
+        vassals.put(contract.vassalKingdomId(), contract);
+        setDirty();
+    }
+
+    public VassalContract removeVassalContract(UUID vassalKingdomId) {
+        if (vassalKingdomId == null)
+            return null;
+        VassalContract removed = vassals.remove(vassalKingdomId);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<VassalContract> allVassalContracts() {
+        return List.copyOf(vassals.values());
+    }
+
+    public CrownClaim claim(UUID claimantKingdomId, UUID targetKingdomId) {
+        if (claimantKingdomId == null || targetKingdomId == null)
+            return null;
+        return claims.get(new DirectedPair(claimantKingdomId, targetKingdomId));
+    }
+
+    public List<CrownClaim> claimsBy(UUID claimantKingdomId) {
+        if (claimantKingdomId == null)
+            return List.of();
+        List<CrownClaim> out = new ArrayList<>();
+        for (CrownClaim c : claims.values()) {
+            if (claimantKingdomId.equals(c.claimantKingdomId()))
+                out.add(c);
+        }
+        return List.copyOf(out);
+    }
+
+    public void putClaim(CrownClaim claim) {
+        Objects.requireNonNull(claim, "claim");
+        claims.put(new DirectedPair(claim.claimantKingdomId(), claim.targetKingdomId()), claim);
+        setDirty();
+    }
+
+    public CrownClaim removeClaim(UUID claimantKingdomId, UUID targetKingdomId) {
+        if (claimantKingdomId == null || targetKingdomId == null)
+            return null;
+        CrownClaim removed = claims.remove(new DirectedPair(claimantKingdomId, targetKingdomId));
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<CrownClaim> allClaims() {
+        return List.copyOf(claims.values());
+    }
+
+    public DefensivePact pact(UUID a, UUID b) {
+        if (a == null || b == null || a.equals(b))
+            return null;
+        return pacts.get(Pair.of(a, b));
+    }
+
+    public List<DefensivePact> pactsOf(UUID kingdomId) {
+        if (kingdomId == null)
+            return List.of();
+        List<DefensivePact> out = new ArrayList<>();
+        for (DefensivePact p : pacts.values()) {
+            if (p.kingdoms().has(kingdomId))
+                out.add(p);
+        }
+        return List.copyOf(out);
+    }
+
+    public void putPact(DefensivePact pact) {
+        Objects.requireNonNull(pact, "pact");
+        pacts.put(pact.kingdoms(), pact);
+        setDirty();
+    }
+
+    public DefensivePact removePact(UUID a, UUID b) {
+        if (a == null || b == null || a.equals(b))
+            return null;
+        DefensivePact removed = pacts.remove(Pair.of(a, b));
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<DefensivePact> allPacts() {
+        return List.copyOf(pacts.values());
+    }
+
+    @Override
+    public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+        tag.putInt("format", FORMAT);
+        tag.putLong("lastProcessedDay", lastProcessedDay);
+
+        ListTag vList = new ListTag();
+        for (VillageLoyaltyState vs : villages.values()) {
+            CompoundTag vt = new CompoundTag();
+            vt.putUUID("villageId", vs.villageId());
+            vt.putUUID("ownerKingdomId", vs.ownerKingdomId());
+            vt.putInt("loyalty", vs.loyalty());
+            vt.putInt("integrationDays", vs.integrationDays());
+            vt.putLong("taxReliefUntilDay", vs.taxReliefUntilDay());
+            vt.putLong("lastRaidLossDay", vs.lastRaidLossDay());
+            if (vs.governingFiefId() != null)
+                vt.putUUID("governingFiefId", vs.governingFiefId());
+            vList.add(vt);
+        }
+        tag.put("villages", vList);
+
+        ListTag fList = new ListTag();
+        for (Fief f : fiefs.values()) {
+            CompoundTag ft = new CompoundTag();
+            ft.putUUID("id", f.id());
+            ft.putUUID("kingdomId", f.kingdomId());
+            ft.putUUID("seatVillageId", f.seatVillageId());
+            ft.putString("name", f.name());
+            ft.putLong("createdDay", f.createdDay());
+            ListTag attached = new ListTag();
+            for (UUID av : f.attachedVillages()) {
+                CompoundTag at = new CompoundTag();
+                at.putUUID("id", av);
+                attached.add(at);
+            }
+            ft.put("attached", attached);
+            fList.add(ft);
+        }
+        tag.put("fiefs", fList);
+
+        ListTag vasList = new ListTag();
+        for (VassalContract vc : vassals.values()) {
+            CompoundTag ct = new CompoundTag();
+            ct.putUUID("vassalKingdomId", vc.vassalKingdomId());
+            ct.putUUID("suzerainKingdomId", vc.suzerainKingdomId());
+            ct.putInt("tributePercent", vc.tributePercent());
+            ct.putLong("startDay", vc.startDay());
+            ct.putLong("lastTributeDay", vc.lastTributeDay());
+            vasList.add(ct);
+        }
+        tag.put("vassals", vasList);
+
+        ListTag claimList = new ListTag();
+        for (CrownClaim cc : claims.values()) {
+            CompoundTag ct = new CompoundTag();
+            ct.putUUID("claimantKingdomId", cc.claimantKingdomId());
+            ct.putUUID("targetKingdomId", cc.targetKingdomId());
+            ct.putUUID("formerCapitalId", cc.formerCapitalId());
+            ct.putLong("createdDay", cc.createdDay());
+            ct.putLong("expiresDay", cc.expiresDay());
+            ct.putString("reason", cc.reason());
+            claimList.add(ct);
+        }
+        tag.put("claims", claimList);
+
+        ListTag pactList = new ListTag();
+        for (DefensivePact dp : pacts.values()) {
+            CompoundTag pt = new CompoundTag();
+            pt.putUUID("low", dp.kingdoms().low());
+            pt.putUUID("high", dp.kingdoms().high());
+            pt.putLong("createdDay", dp.createdDay());
+            pt.putLong("expiresDay", dp.expiresDay());
+            pactList.add(pt);
+        }
+        tag.put("pacts", pactList);
+        return tag;
+    }
+
+    public static FeudalSavedData load(CompoundTag tag, HolderLookup.Provider registries) {
+        FeudalSavedData data = new FeudalSavedData();
+        int format = tag.getInt("format");
+        if (format > FORMAT)
+            throw new IllegalStateException("Unsupported feudal save format version: " + format);
+        data.lastProcessedDay = tag.contains("lastProcessedDay", Tag.TAG_LONG) ? tag.getLong("lastProcessedDay") : -1L;
+
+        ListTag vList = tag.getList("villages", Tag.TAG_COMPOUND);
+        for (int i = 0; i < vList.size(); i++) {
+            CompoundTag vt = vList.getCompound(i);
+            if (!vt.hasUUID("villageId") || !vt.hasUUID("ownerKingdomId"))
+                continue;
+            UUID fiefId = vt.hasUUID("governingFiefId") ? vt.getUUID("governingFiefId") : null;
+            VillageLoyaltyState vs = new VillageLoyaltyState(
+                    vt.getUUID("villageId"),
+                    vt.getUUID("ownerKingdomId"),
+                    vt.getInt("loyalty"),
+                    vt.getInt("integrationDays"),
+                    vt.contains("taxReliefUntilDay", Tag.TAG_LONG) ? vt.getLong("taxReliefUntilDay") : -1L,
+                    vt.contains("lastRaidLossDay", Tag.TAG_LONG) ? vt.getLong("lastRaidLossDay") : -1L,
+                    fiefId);
+            data.villages.put(vs.villageId(), vs);
+        }
+
+        ListTag fList = tag.getList("fiefs", Tag.TAG_COMPOUND);
+        for (int i = 0; i < fList.size(); i++) {
+            CompoundTag ft = fList.getCompound(i);
+            if (!ft.hasUUID("id") || !ft.hasUUID("kingdomId") || !ft.hasUUID("seatVillageId"))
+                continue;
+            ListTag attTag = ft.getList("attached", Tag.TAG_COMPOUND);
+            LinkedHashSet<UUID> attached = new LinkedHashSet<>();
+            for (int j = 0; j < attTag.size(); j++) {
+                CompoundTag at = attTag.getCompound(j);
+                if (at.hasUUID("id"))
+                    attached.add(at.getUUID("id"));
+            }
+            Fief f = new Fief(
+                    ft.getUUID("id"),
+                    ft.getUUID("kingdomId"),
+                    ft.getUUID("seatVillageId"),
+                    ft.getString("name"),
+                    attached,
+                    ft.getLong("createdDay"));
+            data.fiefs.put(f.id(), f);
+        }
+
+        ListTag vasList = tag.getList("vassals", Tag.TAG_COMPOUND);
+        for (int i = 0; i < vasList.size(); i++) {
+            CompoundTag ct = vasList.getCompound(i);
+            if (!ct.hasUUID("vassalKingdomId") || !ct.hasUUID("suzerainKingdomId"))
+                continue;
+            VassalContract vc = new VassalContract(
+                    ct.getUUID("vassalKingdomId"),
+                    ct.getUUID("suzerainKingdomId"),
+                    ct.getInt("tributePercent"),
+                    ct.getLong("startDay"),
+                    ct.contains("lastTributeDay", Tag.TAG_LONG) ? ct.getLong("lastTributeDay") : -1L);
+            data.vassals.put(vc.vassalKingdomId(), vc);
+        }
+
+        ListTag claimList = tag.getList("claims", Tag.TAG_COMPOUND);
+        for (int i = 0; i < claimList.size(); i++) {
+            CompoundTag ct = claimList.getCompound(i);
+            if (!ct.hasUUID("claimantKingdomId") || !ct.hasUUID("targetKingdomId") || !ct.hasUUID("formerCapitalId"))
+                continue;
+            CrownClaim cc = new CrownClaim(
+                    ct.getUUID("claimantKingdomId"),
+                    ct.getUUID("targetKingdomId"),
+                    ct.getUUID("formerCapitalId"),
+                    ct.getLong("createdDay"),
+                    ct.getLong("expiresDay"),
+                    ct.getString("reason"));
+            data.claims.put(new DirectedPair(cc.claimantKingdomId(), cc.targetKingdomId()), cc);
+        }
+
+        ListTag pactList = tag.getList("pacts", Tag.TAG_COMPOUND);
+        for (int i = 0; i < pactList.size(); i++) {
+            CompoundTag pt = pactList.getCompound(i);
+            if (!pt.hasUUID("low") || !pt.hasUUID("high"))
+                continue;
+            Pair pair = Pair.of(pt.getUUID("low"), pt.getUUID("high"));
+            DefensivePact dp = new DefensivePact(pair, pt.getLong("createdDay"), pt.getLong("expiresDay"));
+            data.pacts.put(pair, dp);
+        }
+        return data;
+    }
+}

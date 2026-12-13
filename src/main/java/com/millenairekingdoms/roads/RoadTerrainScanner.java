@@ -73,7 +73,7 @@ final class RoadTerrainScanner {
         int waterDepth = water ? measureWaterDepth(level, x, z, topSurfaceY) : 0;
 
         int bridgeWaterY = (!water && (st.is(style.bridgeDeck()) || st.is(style.bridgeSlab())))
-                ? findWaterSurfaceBelow(level, x, z, topSurfaceY, 5)
+                ? findBridgeWaterSurfaceBelow(level, x, z, topSurfaceY, 6)
                 : Integer.MIN_VALUE;
         boolean alreadyBridge = bridgeWaterY != Integer.MIN_VALUE;
         if (alreadyBridge) {
@@ -104,7 +104,7 @@ final class RoadTerrainScanner {
                 continue;
             }
             if ((st.is(style.bridgeDeck()) || st.is(style.bridgeSlab()))
-                    && findWaterSurfaceBelow(level, x, z, y, 5) != Integer.MIN_VALUE) {
+                    && findBridgeWaterSurfaceBelow(level, x, z, y, 6) != Integer.MIN_VALUE) {
                 return y;
             }
             if (isRoadSlabBlock(st, style)
@@ -199,6 +199,42 @@ final class RoadTerrainScanner {
         return depth;
     }
 
+    private static int findBridgeWaterSurfaceBelow(ServerLevel level, int x, int z, int topY, int maxDrop) {
+        int direct = findWaterSurfaceBelow(level, x, z, topY, maxDrop);
+        if (direct != Integer.MIN_VALUE)
+            return direct;
+        // Causeways and bridge piers replace water directly under the deck with cobblestone/stone bricks/gravel;
+        // check adjacent columns within 2 blocks so existing causeways and pier steps still register as bridges.
+        BlockPos underPos = new BlockPos(x, topY - 1, z);
+        BlockState under = level.getBlockState(underPos);
+        if (!(under.is(Blocks.COBBLESTONE) || under.is(Blocks.STONE_BRICKS)
+                || under.is(Blocks.GRAVEL) || under.is(Blocks.DIRT))) {
+            return Integer.MIN_VALUE;
+        }
+        int minY = Math.max(level.getMinBuildHeight() + 1, topY - maxDrop);
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int y = topY - 1; y >= minY; y--) {
+            int waterNeighbors = 0;
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dz == 0)
+                        continue;
+                    int nx = x + dx;
+                    int nz = z + dz;
+                    if (!level.hasChunk(SectionPos.blockToSectionCoord(nx), SectionPos.blockToSectionCoord(nz)))
+                        continue;
+                    cursor.set(nx, y, nz);
+                    if (isWaterOrAquaticFluid(level, cursor)) {
+                        waterNeighbors++;
+                        if (waterNeighbors >= 2)
+                            return y;
+                    }
+                }
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
     private static int findWaterSurfaceBelow(ServerLevel level, int x, int z, int topY, int maxDrop) {
         int minY = Math.max(level.getMinBuildHeight() + 1, topY - maxDrop);
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos(x, topY - 1, z);
@@ -246,6 +282,13 @@ final class RoadTerrainScanner {
     static boolean isRoadSurfaceBlock(BlockState st, RoadStyle style) {
         return st.is(style.fullBlock()) || isMillenairePathState(st)
                 || st.is(Blocks.DIRT_PATH) || st.is(Blocks.GRAVEL) || st.is(Blocks.MOSSY_COBBLESTONE);
+    }
+
+    /** True only for unmistakable constructed road surface blocks (excludes natural gravel/mossy stone). */
+    static boolean isExistingDryRoadState(BlockState st, RoadStyle style) {
+        if (st == null || st.isAir() || st.getBlock() instanceof SlabBlock)
+            return false;
+        return st.is(style.fullBlock()) || isMillenairePathState(st) || st.is(Blocks.DIRT_PATH);
     }
 
     static boolean isMillenairePathState(BlockState st) {

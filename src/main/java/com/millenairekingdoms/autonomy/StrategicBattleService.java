@@ -212,6 +212,10 @@ public final class StrategicBattleService {
                 || !receipt.target().equals(op.order().target()) || !Objects.equals(receipt.campaign(), op.campaign()))
             throw new IllegalStateException("Strategic result lacks the exact political receipt");
         acknowledgePolitical(level, data);
+        if (receipt.outcome() == KingdomSavedData.Outcome.WON) {
+            com.millenairekingdoms.feudal.LoyaltyService.onRaidDefeat(
+                    level, data, receipt.target(), receipt.transferred());
+        }
         if (receipt.outcome() != KingdomSavedData.Outcome.WON && receipt.outcome() != KingdomSavedData.Outcome.LOST) {
             store.finish(op, Status.ABORTED,
                     "Political context invalidated the military result; no strategic success published");

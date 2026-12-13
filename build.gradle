@@ -79,7 +79,8 @@ def pairedGameTestSuites = [
     [run: 'economicNativeGameTestServer',    verify: 'verifyEconomicNative',       ns: 'millenairekingdoms_economic_native_tests',   props: ['kingdoms.tests.liveNpcEconomy': 'true', 'kingdoms.tests.liveConstruction': 'true']],
     [run: 'roadGameTestServer',              verify: 'verifyRoads',                ns: 'millenairekingdoms_road_tests'],
     [run: 'marchGameTestServer',             verify: 'verifyMarches',              ns: 'millenairekingdoms_march_tests',             props: ['kingdoms.tests.marches': 'true']],
-    [run: 'virtualEconomyGameTestServer',    verify: 'verifyVirtualEconomy',       ns: 'millenairekingdoms_virtual_economy_tests',  props: ['kingdoms.tests.virtualEconomy': 'true']]
+    [run: 'virtualEconomyGameTestServer',    verify: 'verifyVirtualEconomy',       ns: 'millenairekingdoms_virtual_economy_tests',  props: ['kingdoms.tests.virtualEconomy': 'true']],
+    [run: 'feudalGameTestServer',            verify: 'verifyFeudal',               ns: 'millenairekingdoms_feudal_tests',           props: ['kingdoms.tests.feudal': 'true']]
 ]
 
 def extraGameTestRuns = [

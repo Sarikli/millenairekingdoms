@@ -443,6 +443,10 @@ public final class RaidOrderService {
             data.recordVictory(raid);
         data.finish(data.raid(order.target()), KingdomSavedData.Outcome.LOST);
         var receipt = data.receipt(order.id());
+        if (receipt != null && receipt.outcome() == KingdomSavedData.Outcome.WON) {
+            com.millenairekingdoms.feudal.LoyaltyService.onRaidDefeat(
+                    level, data, receipt.target(), receipt.transferred());
+        }
         com.millenairekingdoms.march.MarchService.finishArmy(level, order.id());
         acknowledgeOrderPayment(level, data, order);
 

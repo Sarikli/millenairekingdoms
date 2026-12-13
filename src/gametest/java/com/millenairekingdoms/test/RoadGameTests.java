@@ -1722,6 +1722,153 @@ public final class RoadGameTests {
         }
     }
 
+    @GameTest(templateNamespace = NS, template = "empty", batch = "road_overlap_protection", timeoutTicks = 400)
+    public static void newRoadsShareTrunkReuseLegacyCurvedBridgesAndNeverStackOnExistingRoads(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        var biomeRegistry = level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
+        var plains = biomeRegistry.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
+        RoadConfig.Settings cfg = RoadConfig.current();
+
+        // 1. Legacy curved bridge reuse: an 8-connected curved bridge across x in [80..104] must be adopted rather
+        //    than replaced by a second parallel straight bridge.
+        RoadPlanner.HeightQuery river = new RoadPlanner.HeightQuery() {
+            @Override
+            public int heightAt(int x, int z) {
+                return 64;
+            }
+
+            @Override
+            public int waterDepthAt(int x, int z) {
+                return (x >= 80 && x <= 104) ? 4 : 0;
+            }
+        };
+        List<Waypoint> legacyCurved = RoadPlanner.rasterize8Connected(List.of(
+                new Waypoint(0, 0),
+                new Waypoint(74, 0),
+                new Waypoint(84, 3),
+                new Waypoint(96, 8),
+                new Waypoint(108, 12),
+                new Waypoint(192, 12)));
+        RoadPlanner.ExistingRoadQuery legacyIdx = RoadPlanner.ExistingRoadIndex.fromWaypointLists(List.of(legacyCurved));
+        RoadPlanner.PlanResult reuseCurved = RoadPlanner.plan(new BlockPos(0, 64, 14), new BlockPos(192, 64, 24),
+                cfg, (x, z) -> plains, river, RoadPlanner.FootprintQuery.NONE, legacyIdx);
+        h.assertTrue(reuseCurved.ok(), "New route near a legacy curved bridge must plan successfully");
+        int checkedLegacyRiver = 0;
+        for (Waypoint w : reuseCurved.waypoints()) {
+            if (w.x() >= 82 && w.x() <= 102) {
+                checkedLegacyRiver++;
+                h.assertTrue(legacyIdx.isNearPoint(w.x(), w.z(), 2),
+                        "New road across river must reuse legacy curved bridge instead of building a second bridge at ("
+                                + w.x() + "," + w.z() + ")");
+            }
+        }
+        h.assertTrue(checkedLegacyRiver >= 16,
+                "Planned route must traverse legacy curved bridge span, checked=" + checkedLegacyRiver);
+
+        // 2. Same-side village exit trunk sharing: two eastern member roads share one boundary exit.
+        try (var f = RoyalShipmentSupport.realm(h, "shared-exit-trunk")) {
+            BlockPos capC = f.capital().getCenter();
+            Village eastSouth = RoyalShipmentSupport.village(
+                    level, "East South Branch", capC.offset(480, 0, 120));
+            try {
+                KingdomSavedData.get(level).attach(f.kingdom(), eastSouth.getId().uuid());
+                var ruler = f.ruler();
+                RoadSegment road1 = RoadService.orderPlayerRoad(
+                        ruler, f.capital().getId().uuid(), f.source().getId().uuid());
+                road1.setStatus(Status.COMPLETED);
+                RoadSavedData.get(level).setDirty();
+
+                RoadSegment road2 = RoadService.orderPlayerRoad(
+                        ruler, f.capital().getId().uuid(), eastSouth.getId().uuid());
+                Waypoint exit1 = road1.steps().getFirst();
+                Waypoint exit2 = road2.steps().getFirst();
+                double exitDist = Math.hypot(exit1.x() - exit2.x(), exit1.z() - exit2.z());
+                h.assertTrue(exitDist <= 2.0,
+                        "Same-side village exit must reuse existing exit within 2 blocks (got " + exitDist
+                                + ", exit1=" + exit1 + ", exit2=" + exit2 + ")");
+            } finally {
+                VillageSavedData.get(level).getVillageManager().removeVillage(eastSouth.getId());
+            }
+        }
+
+        // 3. Sloped dry junction and shallow stone causeway: second road never stacks blocks or raises decks.
+        BlockPos origin = new BlockPos(960_000, -54, 960_000);
+        for (int dx = -4; dx <= 34; dx++) {
+            for (int dz = -14; dz <= 14; dz++) {
+                int surfOffset = (dx >= 12) ? Math.min(4, (dx - 12) / 3) : 0;
+                BlockPos colBase = origin.offset(dx, surfOffset, dz);
+                level.getChunkAt(colBase);
+                for (int dy = -6; dy < 0; dy++) {
+                    level.setBlockAndUpdate(colBase.offset(0, dy, 0), Blocks.STONE.defaultBlockState());
+                }
+                boolean shallowPond = (dx >= 2 && dx <= 9 && dz >= -5 && dz <= 5);
+                if (shallowPond) {
+                    level.setBlockAndUpdate(colBase, Blocks.WATER.defaultBlockState());
+                } else {
+                    level.setBlockAndUpdate(colBase, Blocks.GRASS_BLOCK.defaultBlockState());
+                }
+                for (int dy = 1; dy <= 10; dy++) {
+                    level.setBlockAndUpdate(colBase.above(dy), Blocks.AIR.defaultBlockState());
+                }
+            }
+        }
+
+        RoadSegment segA = new RoadSegment(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                "millenaire:norman", "millenaire:norman_hamlet",
+                List.of(new Waypoint(origin.getX() - 2, origin.getZ()),
+                        new Waypoint(origin.getX() + 30, origin.getZ())),
+                33, 33, Status.COMPLETED, 0L, 0L, 0L);
+        RoadPlacer.realizeLoadedAlong(level, segA, 0, segA.steps().size() - 1);
+
+        int[] segATopY = new int[segA.steps().size()];
+        net.minecraft.world.level.block.state.BlockState[][] segAColSnapshot =
+                new net.minecraft.world.level.block.state.BlockState[segA.steps().size()][6];
+        for (int k = 0; k < segA.steps().size(); k++) {
+            int realizedY = segA.getRealizedY(k);
+            h.assertTrue(realizedY != Integer.MIN_VALUE, "Road A must realize step " + k);
+            Waypoint w = segA.steps().get(k);
+            int topY = realizedY;
+            for (int y = realizedY + 5; y >= realizedY - 1; y--) {
+                if (!level.getBlockState(new BlockPos(w.x(), y, w.z())).isAir()) {
+                    topY = y;
+                    break;
+                }
+            }
+            segATopY[k] = topY;
+            for (int dy = 0; dy <= 5; dy++) {
+                segAColSnapshot[k][dy] = level.getBlockState(new BlockPos(w.x(), topY + dy, w.z()));
+            }
+        }
+
+        // Road B enters from north-west onto the shallow causeway, follows Road A up the slope, then forks south.
+        RoadSegment segB = new RoadSegment(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                "millenaire:norman", "millenaire:norman_hamlet",
+                List.of(new Waypoint(origin.getX() + 5, origin.getZ() - 10),
+                        new Waypoint(origin.getX() + 5, origin.getZ()),
+                        new Waypoint(origin.getX() + 26, origin.getZ()),
+                        new Waypoint(origin.getX() + 26, origin.getZ() + 10)),
+                51, 51, Status.COMPLETED, 0L, 0L, 0L);
+        RoadPlacer.realizeLoadedAlong(level, segB, 0, segB.steps().size() - 1);
+        h.assertTrue(segB.realizedSteps().cardinality() == segB.steps().size(),
+                "Road B merging onto existing sloped road and causeway must realize every step");
+
+        // Verify zero vertical stacking, overwriting, or height shift on Road A's shared steps (dx in 5..26 at dz=0).
+        for (int k = 0; k < segA.steps().size(); k++) {
+            Waypoint w = segA.steps().get(k);
+            if (w.x() < origin.getX() + 5 || w.x() > origin.getX() + 26)
+                continue;
+            int topY = segATopY[k];
+            for (int dy = 0; dy <= 5; dy++) {
+                var afterSt = level.getBlockState(new BlockPos(w.x(), topY + dy, w.z()));
+                h.assertTrue(afterSt.equals(segAColSnapshot[k][dy]),
+                        "Second road must never overwrite or stack blocks above existing surface at ("
+                                + w.x() + "," + (topY + dy) + "," + w.z() + "): before="
+                                + segAColSnapshot[k][dy] + ", after=" + afterSt);
+            }
+        }
+        h.succeed();
+    }
+
     private static Village unloadedVillageRecord(ServerLevel level, String name, BlockPos origin) {
         var plan = org.millenaire.culture.ModCultures.getAllBuildingPlans()
                            .values()

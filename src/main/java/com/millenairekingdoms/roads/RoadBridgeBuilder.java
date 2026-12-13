@@ -101,7 +101,7 @@ final class RoadBridgeBuilder {
             return placed;
         }
 
-        if (alreadyBridgeCount == waterCount) {
+        if (alreadyBridgeCount >= Math.max(1, (waterCount + 1) / 2)) {
             int placed = 0;
             for (int idx = spanStart; idx < wStart; idx++) {
                 placed += realizeBankAbutmentStep(level, segment, steps, idx, wStart - idx, deckBaseY, baseStyle,
@@ -323,6 +323,7 @@ final class RoadBridgeBuilder {
                 owner.cultureId(), owner.villageTypeId(), walk, walk.size(), walk.size(), owner.status(), 0L, 0L, 0L);
         int placed = 0;
         List<Integer> dryIdxs = new ArrayList<>(walk.size());
+        Set<Long> adoptedExistingCols = new HashSet<>();
         for (int i = 0; i < walk.size(); i++) {
             Waypoint w = walk.get(i);
             ColumnInfo ci = RoadTerrainScanner.inspectColumn(level, colCache, w.x(), w.z(), baseStyle, villages);
@@ -331,12 +332,15 @@ final class RoadBridgeBuilder {
             int targetY = RoadPlacer.computeClampedDryStepY(
                     level, aux, walk, i, ci.groundY(), baseStyle, villages, colCache);
             placed += RoadPlacer.realizeDryStep(level, aux, walk, i, targetY, baseStyle, villages, colCache,
-                    coreStepCoords, newlyPlacedDryY);
+                    coreStepCoords, newlyPlacedDryY, adoptedExistingCols);
             aux.setRealizedY(i, targetY);
-            dryIdxs.add(i);
+            if (!adoptedExistingCols.contains(RoadPlacer.pack(w.x(), w.z()))) {
+                dryIdxs.add(i);
+            }
         }
         if (!dryIdxs.isEmpty()) {
-            RoadPlacer.placeAlongRoadTransitionSlabs(level, aux, walk, dryIdxs, baseStyle, villages);
+            RoadPlacer.placeAlongRoadTransitionSlabs(
+                    level, aux, walk, dryIdxs, baseStyle, villages, adoptedExistingCols);
         }
         return placed;
     }
@@ -360,18 +364,42 @@ final class RoadBridgeBuilder {
         if (info == null || info.ocean() || info.lava() || info.water())
             return 0;
 
-        int stepY = Math.clamp(deckBaseY - 1, info.groundY() - 1, info.groundY() + 1);
+        BlockState centerTop = level.getBlockState(new BlockPos(wp.x(), info.groundY(), wp.z()));
+        boolean centerExistingRoad = RoadTerrainScanner.isExistingDryRoadState(centerTop, baseStyle)
+                || RoadTerrainScanner.isBridgeDeckBlock(centerTop, baseStyle);
+        Set<Long> preExistingCols = new HashSet<>();
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx * dx + dz * dz > 2)
+                    continue;
+                int bx = wp.x() + dx;
+                int bz = wp.z() + dz;
+                ColumnInfo bInfo = RoadTerrainScanner.inspectColumn(level, colCache, bx, bz, baseStyle, villages);
+                if (bInfo == null || bInfo.water() || bInfo.ocean() || bInfo.lava())
+                    continue;
+                BlockState bTop = level.getBlockState(new BlockPos(bx, bInfo.groundY(), bz));
+                if (RoadTerrainScanner.isExistingDryRoadState(bTop, baseStyle)
+                        || RoadTerrainScanner.isBridgeDeckBlock(bTop, baseStyle)) {
+                    preExistingCols.add(RoadPlacer.pack(bx, bz));
+                }
+            }
+        }
+        int stepY = centerExistingRoad
+                ? info.groundY()
+                : Math.clamp(deckBaseY - 1, info.groundY() - 1, info.groundY() + 1);
         int placed = RoadPlacer.realizeDryStep(level, segment, steps, idx, stepY, baseStyle, villages, colCache,
                 coreStepCoords, newlyPlacedDryY);
         segment.setRealizedY(idx, stepY);
 
-        if (distFromWater == 1 && deckBaseY > stepY) {
+        if (!centerExistingRoad && distFromWater == 1 && deckBaseY > stepY) {
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
                     if (dx * dx + dz * dz > 2)
                         continue;
                     int bx = wp.x() + dx;
                     int bz = wp.z() + dz;
+                    if (preExistingCols.contains(RoadPlacer.pack(bx, bz)))
+                        continue;
                     ColumnInfo bInfo = RoadTerrainScanner.inspectColumn(level, colCache, bx, bz, baseStyle, villages);
                     if (bInfo == null || bInfo.water() || bInfo.protectedCol())
                         continue;
@@ -428,15 +456,20 @@ final class RoadBridgeBuilder {
 
             BlockPos deckPos = new BlockPos(cell.x(), cell.y(), cell.z());
             if (RoadTerrainScanner.isProtected(level, deckPos, villages)
-                    || RoadTerrainScanner.isLavaOrHazard(level, deckPos))
+                    || RoadTerrainScanner.isLavaOrHazard(level, deckPos)
+                    || RoadTerrainScanner.hasExistingBridgeDeckInColumn(
+                            level, cell.x(), cell.z(), cell.y() - 1, cell.y() + 5, baseStyle))
                 continue;
 
             fillSwampCausewayFoundation(level, cell.x(), cell.z(), cell.y() - 1, villages);
-            Block surface = cell.isCore()
-                    ? ModBlocks.PATH_DIRT.get()
-                    : pickSwampCausewayEdge(cell.x(), cell.z());
-            level.setBlock(deckPos, surface.defaultBlockState(), Block.UPDATE_CLIENTS);
-            placed++;
+            BlockState curDeck = level.getBlockState(deckPos);
+            if (!RoadTerrainScanner.isExistingDryRoadState(curDeck, baseStyle)) {
+                Block surface = cell.isCore()
+                        ? ModBlocks.PATH_DIRT.get()
+                        : pickSwampCausewayEdge(cell.x(), cell.z());
+                level.setBlock(deckPos, surface.defaultBlockState(), Block.UPDATE_CLIENTS);
+                placed++;
+            }
         }
 
         for (int idx = wStart; idx <= wEnd; idx++) {
@@ -507,7 +540,9 @@ final class RoadBridgeBuilder {
 
             BlockPos deckPos = new BlockPos(cell.x(), cell.y(), cell.z());
             if (RoadTerrainScanner.isProtected(level, deckPos, villages)
-                    || RoadTerrainScanner.isLavaOrHazard(level, deckPos))
+                    || RoadTerrainScanner.isLavaOrHazard(level, deckPos)
+                    || RoadTerrainScanner.hasExistingBridgeDeckInColumn(
+                            level, cell.x(), cell.z(), cell.y() - 1, cell.y() + 5, baseStyle))
                 continue;
 
             fillCausewayFoundation(level, cell.x(), cell.z(), cell.y() - 1, !cell.isCore(), villages);

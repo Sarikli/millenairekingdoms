@@ -91,7 +91,7 @@ final class RoadPathSmoother {
                 RoadPlanner.appendUniqueWaypoint(freePts, endAnchor);
 
                 List<Waypoint> subPath = smoothFreeRun(
-                        freePts, gridStep, seed ^ runStart, biomeQuery, heightQuery, fp);
+                        freePts, gridStep, seed ^ runStart, biomeQuery, heightQuery, fp, existingRoads);
                 for (Waypoint w : subPath) {
                     RoadPlanner.appendUniqueWaypoint(assembled, w);
                 }
@@ -101,42 +101,48 @@ final class RoadPathSmoother {
         return assembled;
     }
 
-    private static void appendStepRange(List<Waypoint> out, List<Waypoint> segSteps, int fromIdx, int toIdx) {
-        int dir = Integer.compare(toIdx, fromIdx);
-        for (int idx = fromIdx; ; idx += dir) {
+    static void appendStepRange(List<Waypoint> out, List<Waypoint> segSteps, int fromIdx, int toIdx) {
+        if (segSteps.isEmpty())
+            return;
+        int clampedFrom = Math.clamp(fromIdx, 0, segSteps.size() - 1);
+        int clampedTo = Math.clamp(toIdx, 0, segSteps.size() - 1);
+        int dir = Integer.compare(clampedTo, clampedFrom);
+        for (int idx = clampedFrom; ; idx += dir) {
             RoadPlanner.appendUniqueWaypoint(out, segSteps.get(idx));
-            if (idx == toIdx)
+            if (idx == clampedTo)
                 break;
         }
     }
 
     private static List<Waypoint> smoothFreeRun(List<Waypoint> freePts, int gridStep, long seed,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp) {
+            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp, ExistingRoadQuery existingRoads) {
         if (freePts.size() < 2)
             return freePts;
         Waypoint first = freePts.getFirst();
         Waypoint last = freePts.getLast();
         boolean allowBend = Math.hypot((double) last.x() - first.x(), (double) last.z() - first.z()) >= 24.0;
-        return smoothPath(freePts, gridStep, seed, biomeQuery, heightQuery, fp, allowBend);
+        return smoothPath(freePts, gridStep, seed, biomeQuery, heightQuery, fp, existingRoads, allowBend);
     }
 
     static List<Waypoint> smoothPath(List<Waypoint> rawPts, int gridStep, long seed,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp, boolean allowBend) {
+            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp, ExistingRoadQuery existingRoads,
+            boolean allowBend) {
         if (rawPts.size() < 2)
             return rawPts;
+        ExistingRoadQuery er = existingRoads == null ? ExistingRoadQuery.NONE : existingRoads;
         List<Waypoint> rawSteps = RoadPlanner.rasterize8Connected(rawPts);
         int baseFootprint = fp != FootprintQuery.NONE ? RoadPlanner.footprintIntrusion(rawSteps, fp) : 0;
         int baseWater = RoadPlanner.waterSteps(rawSteps, heightQuery);
 
         List<Waypoint> bent = allowBend
-                ? applyOrganicBend(rawPts, gridStep, seed, biomeQuery, heightQuery, fp)
+                ? applyOrganicBend(rawPts, gridStep, seed, biomeQuery, heightQuery, fp, er)
                 : rawPts;
-        List<Waypoint> tier1 = catmullRomSmooth(bent, gridStep, biomeQuery, heightQuery, fp);
+        List<Waypoint> tier1 = catmullRomSmooth(bent, gridStep, biomeQuery, heightQuery, fp, er);
         if (isAcceptableSmooth(tier1, baseFootprint, baseWater, biomeQuery, heightQuery, fp))
             return tier1;
 
         if (allowBend) {
-            List<Waypoint> tier2 = catmullRomSmooth(rawPts, gridStep, biomeQuery, heightQuery, fp);
+            List<Waypoint> tier2 = catmullRomSmooth(rawPts, gridStep, biomeQuery, heightQuery, fp, er);
             if (isAcceptableSmooth(tier2, baseFootprint, baseWater, biomeQuery, heightQuery, fp))
                 return tier2;
         }
@@ -157,7 +163,7 @@ final class RoadPathSmoother {
 
     private static List<Waypoint> applyOrganicBend(
             List<Waypoint> raw, int gridStep, long seed, BiomeQuery biomeQuery, HeightQuery heightQuery,
-            FootprintQuery footprint) {
+            FootprintQuery footprint, ExistingRoadQuery existingRoads) {
         if (raw.size() < 2)
             return raw;
         if (raw.size() == 2) {
@@ -236,8 +242,11 @@ final class RoadPathSmoother {
                     || (!fp.blocked(bx, bz)
                             && RoadPlanner.isSegmentFootprintFree(prevAccepted.x(), prevAccepted.z(), bx, bz, fp)
                             && RoadPlanner.isSegmentFootprintFree(bx, bz, next.x(), next.z(), fp));
+            boolean roadOverlapSafe = existingRoads == ExistingRoadQuery.NONE
+                    || existingRoads.isNearPoint(curr.x(), curr.z(), 4)
+                    || !existingRoads.isNearPoint(bx, bz, 6);
             if (safeTerrain && !bentIntoWater && !RoadPlanner.isOceanBiome(bentBiome) && footprintSafe
-                    && !bentBiome.is(BiomeTags.IS_RIVER)) {
+                    && roadOverlapSafe && !bentBiome.is(BiomeTags.IS_RIVER)) {
                 bent.add(new Waypoint(bx, bz));
             } else {
                 bent.add(curr);
@@ -248,7 +257,8 @@ final class RoadPathSmoother {
     }
 
     private static List<Waypoint> catmullRomSmooth(List<Waypoint> pts, int gridStep,
-            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery footprint) {
+            BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery footprint,
+            ExistingRoadQuery existingRoads) {
         if (pts.size() <= 2)
             return pts;
         FootprintQuery fp = footprint == null ? FootprintQuery.NONE : footprint;
@@ -278,6 +288,9 @@ final class RoadPathSmoother {
 
             boolean chordInFootprint = fp != FootprintQuery.NONE
                     && (fp.blocked(p1.x(), p1.z()) || fp.blocked(p2.x(), p2.z()) || fp.blocked(midX, midZ));
+            boolean chordEndpointsOffExisting = existingRoads != ExistingRoadQuery.NONE
+                    && !existingRoads.isNearPoint(p1.x(), p1.z(), 4)
+                    && !existingRoads.isNearPoint(p2.x(), p2.z(), 4);
 
             double segDist = Math.hypot(p2.x() - p1.x(), p2.z() - p1.z());
             int subdivs = Math.max(2, (int) Math.ceil(segDist / Math.max(3, Math.min(6, gridStep))));
@@ -292,6 +305,7 @@ final class RoadPathSmoother {
                 if (RoadPlanner.isOceanBiome(wb)
                         || heightQuery.waterDepthAt(w.x(), w.z()) > 0
                         || wb.is(BiomeTags.IS_RIVER)
+                        || (chordEndpointsOffExisting && existingRoads.isNearPoint(w.x(), w.z(), 4))
                         || (fp != FootprintQuery.NONE
                                 && (fp.blocked(w.x(), w.z())
                                         || !RoadPlanner.isSegmentFootprintFree(

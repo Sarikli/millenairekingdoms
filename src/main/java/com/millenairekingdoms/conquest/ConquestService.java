@@ -158,6 +158,10 @@ public final class ConquestService {
                     Component.empty().append(message).append(
                             com.millenairekingdoms.localization.PublicText.of(" Loot prevented.")));
             notifyKingdoms(level, data, raid, message);
+            if (result.outcome() == KingdomSavedData.Outcome.WON) {
+                com.millenairekingdoms.feudal.LoyaltyService.onRaidDefeat(
+                        level, data, raid.target(), result.transferred());
+            }
         }
         return true;
     }

@@ -1,6 +1,9 @@
 package com.millenairekingdoms.roads;
 
 import com.millenairekingdoms.economy.RoyalPrices;
+import com.millenairekingdoms.roads.RoadSavedData.RoadSegment;
+import com.millenairekingdoms.roads.RoadSavedData.Status;
+import com.millenairekingdoms.roads.RoadSavedData.Waypoint;
 import com.millenairekingdoms.roads.RoadService.GateEndpoint;
 import java.util.ArrayList;
 import java.util.List;
@@ -52,6 +55,17 @@ final class RoadGateResolver {
         VillageFootprint coreBorder = VillageFootprint.of(List.of(village), 0, includeTypeRadius);
         VillageFootprint footprint = VillageFootprint.of(
                 List.of(village), VillageFootprint.DEFAULT_MARGIN, includeTypeRadius);
+        GateEndpoint candidate = selectBaseGateEndpoint(village, toward, coreBorder, footprint);
+        if (level != null) {
+            GateEndpoint shared = findSharedExistingRoadExit(level, village, toward, coreBorder, footprint, candidate);
+            if (shared != null)
+                return shared;
+        }
+        return candidate;
+    }
+
+    private static GateEndpoint selectBaseGateEndpoint(
+            Village village, BlockPos toward, VillageFootprint coreBorder, VillageFootprint footprint) {
         Scored best = bestBuildingEndpoint(village, toward, footprint, 1);
         if (best == null)
             best = bestBuildingEndpoint(village, toward, footprint, 2);
@@ -68,6 +82,87 @@ final class RoadGateResolver {
         BlockPos vc = village.getCenter();
         int[] out = cardinalToward(toward.getX() - vc.getX(), toward.getZ() - vc.getZ());
         return new GateEndpoint(vc, vc.offset(out[0] * APPROACH_LENGTH, 0, out[1] * APPROACH_LENGTH));
+    }
+
+    /**
+     * If this village already has an active or completed road exiting on the same side (within 50 degrees of the
+     * target direction and within 36 blocks of the candidate threshold), reuse its exact boundary exit so two roads
+     * never punch parallel overlapping roadbeds side-by-side right outside the village.
+     */
+    private static GateEndpoint findSharedExistingRoadExit(ServerLevel level, Village village, BlockPos toward,
+            VillageFootprint coreBorder, VillageFootprint footprint, GateEndpoint candidate) {
+        BlockPos vc = village.getCenter();
+        if (vc == null)
+            return null;
+        double targetDx = (double) toward.getX() - vc.getX();
+        double targetDz = (double) toward.getZ() - vc.getZ();
+        double targetLen = Math.hypot(targetDx, targetDz);
+        if (targetLen < 1e-6)
+            return null;
+        UUID vid = village.getId().uuid();
+        RoadSavedData roadData = RoadSavedData.get(level);
+        GateEndpoint best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+
+        for (RoadSegment seg : roadData.allSegments()) {
+            if (seg == null || seg.status() == Status.CANCELLED || seg.steps().size() < 2)
+                continue;
+            boolean startsAtVillage = vid.equals(seg.villageA());
+            boolean endsAtVillage = vid.equals(seg.villageB());
+            List<Waypoint> oriented;
+            if (startsAtVillage) {
+                oriented = seg.steps();
+            } else if (endsAtVillage) {
+                oriented = RoadSavedData.orientedSteps(seg, vid);
+            } else {
+                continue;
+            }
+
+            int threshIdx = -1;
+            int searchLimit = Math.min(oriented.size(), 96);
+            for (int i = 0; i < searchLimit; i++) {
+                Waypoint w = oriented.get(i);
+                if (!coreBorder.contains(w.x(), w.z())) {
+                    threshIdx = i;
+                    break;
+                }
+            }
+            if (threshIdx < 0)
+                continue;
+            Waypoint wThresh = oriented.get(threshIdx);
+            double exitDx = (double) wThresh.x() - vc.getX();
+            double exitDz = (double) wThresh.z() - vc.getZ();
+            double exitLen = Math.hypot(exitDx, exitDz);
+            if (exitLen < 1e-6)
+                continue;
+            double cos = (exitDx * targetDx + exitDz * targetDz) / (exitLen * targetLen);
+            if (cos < 0.64)
+                continue;
+            double candDist = Math.hypot(
+                    (double) wThresh.x() - candidate.thresholdPos().getX(),
+                    (double) wThresh.z() - candidate.thresholdPos().getZ());
+            if (candDist > 36.0)
+                continue;
+
+            int appIdx = threshIdx;
+            int appLimit = Math.min(oriented.size() - 1, threshIdx + APPROACH_LENGTH + MAX_APPROACH_EXTENSION);
+            while (appIdx < appLimit) {
+                Waypoint w = oriented.get(appIdx);
+                if (!footprint.contains(w.x(), w.z()) && appIdx - threshIdx >= APPROACH_LENGTH)
+                    break;
+                appIdx++;
+            }
+            Waypoint wApp = oriented.get(appIdx);
+            if (footprint.contains(wApp.x(), wApp.z()))
+                continue;
+            if (candDist < bestDist) {
+                bestDist = candDist;
+                best = new GateEndpoint(
+                        new BlockPos(wThresh.x(), vc.getY(), wThresh.z()),
+                        new BlockPos(wApp.x(), vc.getY(), wApp.z()));
+            }
+        }
+        return best;
     }
 
     private static Scored bestBuildingEndpoint(Village village, BlockPos toward, VillageFootprint footprint, int tier) {

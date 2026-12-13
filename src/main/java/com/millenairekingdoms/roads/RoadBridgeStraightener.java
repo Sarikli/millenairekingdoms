@@ -1,6 +1,7 @@
 package com.millenairekingdoms.roads;
 
 import com.millenairekingdoms.roads.RoadPlanner.BiomeQuery;
+import com.millenairekingdoms.roads.RoadPlanner.ExistingRoadQuery;
 import com.millenairekingdoms.roads.RoadPlanner.FootprintQuery;
 import com.millenairekingdoms.roads.RoadPlanner.HeightQuery;
 import com.millenairekingdoms.roads.RoadSavedData.Waypoint;
@@ -18,7 +19,8 @@ final class RoadBridgeStraightener {
     private RoadBridgeStraightener() {}
 
     static List<Waypoint> straightenWaterCrossings(List<Waypoint> steps, BiomeQuery biomeQuery,
-            HeightQuery heightQuery, FootprintQuery fp, int maxBridgeWidth) {
+            HeightQuery heightQuery, FootprintQuery fp, ExistingRoadQuery existingRoads, int maxBridgeWidth) {
+        ExistingRoadQuery er = existingRoads == null ? ExistingRoadQuery.NONE : existingRoads;
         int n = steps.size();
         if (n < 5)
             return steps;
@@ -85,7 +87,8 @@ final class RoadBridgeStraightener {
 
             int checkStart = Math.max(minBefore, wStart - 2);
             int checkEnd = Math.min(maxAfter, wEnd + 2);
-            if (isConstantCardinal(steps, checkStart, checkEnd)) {
+            if (isReusingExistingBridge(steps, wStart, wEnd, er)
+                    || isConstantCardinal(steps, checkStart, checkEnd)) {
                 for (int k = cursor; k <= checkEnd; k++)
                     RoadPlanner.appendUniqueWaypoint(out, steps.get(k));
                 cursor = checkEnd;
@@ -93,7 +96,7 @@ final class RoadBridgeStraightener {
             }
 
             BridgeReplacement rep = findStraightBridgeReplacement(
-                    steps, wStart, wEnd, minBefore, maxAfter, biomeQuery, heightQuery, fp, maxBridgeWidth);
+                    steps, wStart, wEnd, minBefore, maxAfter, biomeQuery, heightQuery, fp, er, maxBridgeWidth);
             if (rep != null) {
                 for (int k = cursor; k <= rep.replaceFrom(); k++)
                     RoadPlanner.appendUniqueWaypoint(out, steps.get(k));
@@ -105,6 +108,18 @@ final class RoadBridgeStraightener {
         for (int k = cursor; k < n; k++)
             RoadPlanner.appendUniqueWaypoint(out, steps.get(k));
         return out;
+    }
+
+    private static boolean isReusingExistingBridge(
+            List<Waypoint> steps, int wStart, int wEnd, ExistingRoadQuery er) {
+        if (er == ExistingRoadQuery.NONE)
+            return false;
+        for (int i = wStart; i <= wEnd; i++) {
+            Waypoint w = steps.get(i);
+            if (er.isNearPoint(w.x(), w.z(), 2))
+                return true;
+        }
+        return false;
     }
 
     private static boolean isConstantCardinal(List<Waypoint> steps, int from, int to) {
@@ -125,7 +140,7 @@ final class RoadBridgeStraightener {
 
     private static BridgeReplacement findStraightBridgeReplacement(List<Waypoint> steps, int wStart, int wEnd,
             int minBefore, int maxAfter, BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp,
-            int maxBridgeWidth) {
+            ExistingRoadQuery er, int maxBridgeWidth) {
         int iEntry = Math.max(minBefore, wStart - 3);
         int iExit = Math.min(maxAfter, wEnd + 3);
         Waypoint pEntry = steps.get(iEntry);
@@ -161,7 +176,7 @@ final class RoadBridgeStraightener {
             for (int lat : candidates) {
                 BridgeReplacement cand = evaluateCardinalBridge(steps, wStart, wEnd, minBefore, maxAfter,
                         pEntry, pExit, alongX, dir, lat, maxBridgeWidth, maxSpanAllowed,
-                        biomeQuery, heightQuery, fp);
+                        biomeQuery, heightQuery, fp, er);
                 if (cand != null && (best == null || cand.score() < best.score())) {
                     best = cand;
                 }
@@ -180,7 +195,7 @@ final class RoadBridgeStraightener {
                 int cx = midX - sz * shift;
                 int cz = midZ + sx * shift;
                 BridgeReplacement diag = evaluateDiagonalBridge(steps, wStart, wEnd, minBefore, maxAfter,
-                        cx, cz, sx, sz, halfSpan, maxBridgeWidth, maxSpanAllowed, biomeQuery, heightQuery, fp);
+                        cx, cz, sx, sz, halfSpan, maxBridgeWidth, maxSpanAllowed, biomeQuery, heightQuery, fp, er);
                 if (diag != null && (best == null || diag.score() < best.score())) {
                     best = diag;
                 }
@@ -192,7 +207,7 @@ final class RoadBridgeStraightener {
     private static BridgeReplacement evaluateCardinalBridge(List<Waypoint> steps, int wStart, int wEnd,
             int minBefore, int maxAfter, Waypoint pEntry, Waypoint pExit, boolean alongX, int dir, int lat,
             int maxBridgeWidth, int maxSpanAllowed, BiomeQuery biomeQuery, HeightQuery heightQuery,
-            FootprintQuery fp) {
+            FootprintQuery fp, ExistingRoadQuery er) {
         int a0 = alongX ? pEntry.x() : pEntry.z();
         int a1 = alongX ? pExit.x() : pExit.z();
         if ((a1 - a0) * dir < 2) {
@@ -234,7 +249,9 @@ final class RoadBridgeStraightener {
             int a = a0 + s * dir;
             int x = alongX ? a : lat;
             int z = alongX ? lat : a;
-            if (RoadPlanner.isOceanBiome(biomeQuery.biomeAt(x, z)) || (fp != FootprintQuery.NONE && fp.blocked(x, z)))
+            if (RoadPlanner.isOceanBiome(biomeQuery.biomeAt(x, z))
+                    || (fp != FootprintQuery.NONE && fp.blocked(x, z))
+                    || (er != ExistingRoadQuery.NONE && er.isNearPoint(x, z, 4)))
                 return null;
             if (heightQuery.waterDepthAt(x, z) > 0)
                 waterCount++;
@@ -273,7 +290,8 @@ final class RoadBridgeStraightener {
 
     private static BridgeReplacement evaluateDiagonalBridge(List<Waypoint> steps, int wStart, int wEnd,
             int minBefore, int maxAfter, int cx, int cz, int sx, int sz, int halfSpan, int maxBridgeWidth,
-            int maxSpanAllowed, BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp) {
+            int maxSpanAllowed, BiomeQuery biomeQuery, HeightQuery heightQuery, FootprintQuery fp,
+            ExistingRoadQuery er) {
         int t0 = -halfSpan;
         int t1 = halfSpan;
         int ext0 = 0;
@@ -308,7 +326,9 @@ final class RoadBridgeStraightener {
         for (int t = t0; t <= t1; t++) {
             int x = cx + t * sx;
             int z = cz + t * sz;
-            if (RoadPlanner.isOceanBiome(biomeQuery.biomeAt(x, z)) || (fp != FootprintQuery.NONE && fp.blocked(x, z)))
+            if (RoadPlanner.isOceanBiome(biomeQuery.biomeAt(x, z))
+                    || (fp != FootprintQuery.NONE && fp.blocked(x, z))
+                    || (er != ExistingRoadQuery.NONE && er.isNearPoint(x, z, 4)))
                 return null;
             if (t < t1 && fp != FootprintQuery.NONE
                     && (fp.blocked(x + sx, z) || fp.blocked(x, z + sz))) {

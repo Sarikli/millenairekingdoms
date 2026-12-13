@@ -98,6 +98,80 @@ final class RoadIndexSupport {
         return false;
     }
 
+    boolean isNearPoint(int x, int z, int radius) {
+        if (!mightBeNear(x, z, radius))
+            return false;
+        long rSq = (long) radius * radius;
+        int minBx = (x - radius) >> CELL_SHIFT;
+        int maxBx = (x + radius) >> CELL_SHIFT;
+        int minBz = (z - radius) >> CELL_SHIFT;
+        int maxBz = (z + radius) >> CELL_SHIFT;
+        for (int bx = minBx; bx <= maxBx; bx++) {
+            for (int bz = minBz; bz <= maxBz; bz++) {
+                List<Entry> list = buckets.get(RoadPlanner.pack(bx, bz));
+                if (list == null)
+                    continue;
+                for (Entry e : list) {
+                    if (distSq(x, z, e.x, e.z) <= rSq)
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    boolean isParallelNear(int x1, int z1, int x2, int z2, int radius) {
+        int mx = (x1 + x2) / 2;
+        int mz = (z1 + z2) / 2;
+        if (!mightBeNear(mx, mz, radius) && !mightBeNear(x2, z2, radius))
+            return false;
+        long rSq = (long) radius * radius;
+        Entry closest = findSingleClosest(mx, mz, radius, rSq);
+        if (closest == null)
+            closest = findSingleClosest(x2, z2, radius, rSq);
+        if (closest == null)
+            return false;
+        List<Waypoint> seg = segmentSteps(closest.segIdx);
+        if (seg.size() < 2)
+            return false;
+        Waypoint a = seg.get(Math.max(0, closest.stepIdx - 3));
+        Waypoint b = seg.get(Math.min(seg.size() - 1, closest.stepIdx + 3));
+        double tx = (double) b.x() - a.x();
+        double tz = (double) b.z() - a.z();
+        double tLen = Math.hypot(tx, tz);
+        double ex = (double) x2 - x1;
+        double ez = (double) z2 - z1;
+        double eLen = Math.hypot(ex, ez);
+        if (tLen < 1e-6 || eLen < 1e-6)
+            return false;
+        double absCos = Math.abs(ex * tx + ez * tz) / (eLen * tLen);
+        return absCos > 0.55;
+    }
+
+    private Entry findSingleClosest(int x, int z, int radius, long rSq) {
+        Entry best = null;
+        long bestDSq = rSq + 1;
+        int minBx = (x - radius) >> CELL_SHIFT;
+        int maxBx = (x + radius) >> CELL_SHIFT;
+        int minBz = (z - radius) >> CELL_SHIFT;
+        int maxBz = (z + radius) >> CELL_SHIFT;
+        for (int bx = minBx; bx <= maxBx; bx++) {
+            for (int bz = minBz; bz <= maxBz; bz++) {
+                List<Entry> list = buckets.get(RoadPlanner.pack(bx, bz));
+                if (list == null)
+                    continue;
+                for (Entry e : list) {
+                    long dSq = distSq(x, z, e.x, e.z);
+                    if (dSq <= rSq && dSq < bestDSq) {
+                        bestDSq = dSq;
+                        best = e;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     EdgeMatch matchEdge(int x1, int z1, int x2, int z2, int radius,
             int minStepDelta, int maxStepDelta, int preferredSegIdx) {
         if (!mightBeNear(x1, z1, radius) || !mightBeNear(x2, z2, radius))

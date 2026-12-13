@@ -65,6 +65,8 @@ public final class RoyalIntegrationGameTests {
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 1200)
     public static void nativeCommissionWorksWithoutShippingEvenWithAnUnrelatedNaturalShortage(GameTestHelper h) {
         boolean construction = RoyalConstructionConfig.TRACKING.get(), shipping = RoyalShipmentConfig.TRACKING.get();
+        int fee = com.millenairekingdoms.economy.RoyalEconomyConfig.CONSTRUCTION_FEE.get();
+        com.millenairekingdoms.economy.RoyalEconomyConfig.CONSTRUCTION_FEE.set(64);
         try (var r = RoyalShipmentSupport.realm(h, "Construction only")) {
             var shortage = RoyalNpcEconomyGameTests.shortage(h, r);
             var option = RoyalNpcEconomyGameTests.option(r, r.source());
@@ -86,16 +88,19 @@ public final class RoyalIntegrationGameTests {
         } finally {
             RoyalConstructionConfig.TRACKING.set(construction);
             RoyalShipmentConfig.TRACKING.set(shipping);
+            com.millenairekingdoms.economy.RoyalEconomyConfig.CONSTRUCTION_FEE.set(fee);
         }
     }
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 1200)
     public static void actualDailyTaxReachesTheConservativeCommissionBudgetAndCannotPayAgainAfterRestart(
             GameTestHelper h) throws Exception {
         int reserve = com.millenairekingdoms.autonomy.RoyalNpcConfig.TREASURY_RESERVE.get(),
-            share = com.millenairekingdoms.autonomy.RoyalNpcConfig.FEE_SHARE.get();
+            share = com.millenairekingdoms.autonomy.RoyalNpcConfig.FEE_SHARE.get(),
+            fee = com.millenairekingdoms.economy.RoyalEconomyConfig.CONSTRUCTION_FEE.get();
         // Preserve the original conservative existing-world configuration; new defaults have a separate focused gate.
         com.millenairekingdoms.autonomy.RoyalNpcConfig.TREASURY_RESERVE.set(128);
         com.millenairekingdoms.autonomy.RoyalNpcConfig.FEE_SHARE.set(250);
+        com.millenairekingdoms.economy.RoyalEconomyConfig.CONSTRUCTION_FEE.set(64);
         try {
             var level = h.getLevel();
             var data = KingdomSavedData.get(level);
@@ -165,6 +170,7 @@ public final class RoyalIntegrationGameTests {
         } finally {
             com.millenairekingdoms.autonomy.RoyalNpcConfig.TREASURY_RESERVE.set(reserve);
             com.millenairekingdoms.autonomy.RoyalNpcConfig.FEE_SHARE.set(share);
+            com.millenairekingdoms.economy.RoyalEconomyConfig.CONSTRUCTION_FEE.set(fee);
         }
     }
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 1200)
