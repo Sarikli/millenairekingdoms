@@ -141,9 +141,15 @@ public final class PoliticsService {
                 "The leader of %s only listens to friends of the village (reputation %s); yours is %s.", kingdom.name(),
                 WAR_REQUEST_REPUTATION, reputation);
         int relation = relation(level, kingdom, target);
-        check(relation <= HOSTILE_RELATION, "not_hostile",
-                "The leader of %s refuses: relations with %s are %s; war needs %s or worse.", kingdom.name(),
-                target.name(), relation, HOSTILE_RELATION);
+        boolean hasClaim = com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+                && com.millenairekingdoms.feudal.SecessionService.hasActiveClaim(
+                        com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                        kingdom.id(), target.id(), Math.max(0L, data.day()));
+        if (!hasClaim) {
+            check(relation <= HOSTILE_RELATION, "not_hostile",
+                    "The leader of %s refuses: relations with %s are %s; war needs %s or worse.", kingdom.name(),
+                    target.name(), relation, HOSTILE_RELATION);
+        }
         checkTruce(data, kingdom, target);
         War war = data.declareWar(kingdom.id(), target.id(), level.getGameTime());
         notifyRuler(level, target.id(),

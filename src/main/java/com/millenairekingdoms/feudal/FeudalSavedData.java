@@ -90,8 +90,10 @@ public final class FeudalSavedData extends SavedData {
     private record DirectedPair(UUID from, UUID to) {}
 
     private long lastProcessedDay = -1L;
+    private long lastFiefTaxDay = -1L;
     private final Map<UUID, VillageLoyaltyState> villages = new LinkedHashMap<>();
     private final Map<UUID, Fief> fiefs = new LinkedHashMap<>();
+    private final Map<UUID, Long> localOwed = new LinkedHashMap<>();
     private final Map<UUID, VassalContract> vassals = new LinkedHashMap<>();
     private final Map<DirectedPair, CrownClaim> claims = new LinkedHashMap<>();
     private final Map<Pair, DefensivePact> pacts = new LinkedHashMap<>();
@@ -113,6 +115,46 @@ public final class FeudalSavedData extends SavedData {
             this.lastProcessedDay = day;
             setDirty();
         }
+    }
+
+    public long lastFiefTaxDay() {
+        return lastFiefTaxDay;
+    }
+
+    public void setLastFiefTaxDay(long day) {
+        if (this.lastFiefTaxDay != day) {
+            this.lastFiefTaxDay = day;
+            setDirty();
+        }
+    }
+
+    public long localOwed(UUID villageId) {
+        return villageId == null ? 0L : localOwed.getOrDefault(villageId, 0L);
+    }
+
+    public Map<UUID, Long> localOwed() {
+        return Map.copyOf(localOwed);
+    }
+
+    public void addLocalOwed(UUID villageId, long amount) {
+        if (villageId == null || amount <= 0L)
+            return;
+        localOwed.merge(villageId, amount, Math::addExact);
+        setDirty();
+    }
+
+    public void consumeLocalOwed(UUID villageId, long delivered) {
+        if (villageId == null || delivered <= 0L)
+            return;
+        long current = localOwed.getOrDefault(villageId, 0L);
+        if (current <= 0L)
+            return;
+        long remaining = current - delivered;
+        if (remaining <= 0L)
+            localOwed.remove(villageId);
+        else
+            localOwed.put(villageId, remaining);
+        setDirty();
     }
 
     public VillageLoyaltyState villageState(UUID villageId) {
@@ -263,6 +305,24 @@ public final class FeudalSavedData extends SavedData {
         return List.copyOf(claims.values());
     }
 
+    public CrownClaim activeClaim(UUID claimantKingdomId, UUID targetKingdomId, long currentDay) {
+        CrownClaim c = claim(claimantKingdomId, targetKingdomId);
+        return (c != null && currentDay <= c.expiresDay()) ? c : null;
+    }
+
+    public List<CrownClaim> activeClaimsOf(UUID kingdomId, long currentDay) {
+        if (kingdomId == null)
+            return List.of();
+        List<CrownClaim> out = new ArrayList<>();
+        for (CrownClaim c : claims.values()) {
+            if (currentDay <= c.expiresDay()
+                    && (kingdomId.equals(c.claimantKingdomId()) || kingdomId.equals(c.targetKingdomId()))) {
+                out.add(c);
+            }
+        }
+        return List.copyOf(out);
+    }
+
     public DefensivePact pact(UUID a, UUID b) {
         if (a == null || b == null || a.equals(b))
             return null;
@@ -303,6 +363,7 @@ public final class FeudalSavedData extends SavedData {
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
         tag.putInt("format", FORMAT);
         tag.putLong("lastProcessedDay", lastProcessedDay);
+        tag.putLong("lastFiefTaxDay", lastFiefTaxDay);
 
         ListTag vList = new ListTag();
         for (VillageLoyaltyState vs : villages.values()) {
@@ -373,6 +434,17 @@ public final class FeudalSavedData extends SavedData {
             pactList.add(pt);
         }
         tag.put("pacts", pactList);
+
+        ListTag owedList = new ListTag();
+        for (var entry : localOwed.entrySet()) {
+            if (entry.getValue() <= 0L)
+                continue;
+            CompoundTag ot = new CompoundTag();
+            ot.putUUID("villageId", entry.getKey());
+            ot.putLong("deniers", entry.getValue());
+            owedList.add(ot);
+        }
+        tag.put("localOwed", owedList);
         return tag;
     }
 
@@ -382,6 +454,7 @@ public final class FeudalSavedData extends SavedData {
         if (format > FORMAT)
             throw new IllegalStateException("Unsupported feudal save format version: " + format);
         data.lastProcessedDay = tag.contains("lastProcessedDay", Tag.TAG_LONG) ? tag.getLong("lastProcessedDay") : -1L;
+        data.lastFiefTaxDay = tag.contains("lastFiefTaxDay", Tag.TAG_LONG) ? tag.getLong("lastFiefTaxDay") : -1L;
 
         ListTag vList = tag.getList("villages", Tag.TAG_COMPOUND);
         for (int i = 0; i < vList.size(); i++) {
@@ -459,6 +532,16 @@ public final class FeudalSavedData extends SavedData {
             Pair pair = Pair.of(pt.getUUID("low"), pt.getUUID("high"));
             DefensivePact dp = new DefensivePact(pair, pt.getLong("createdDay"), pt.getLong("expiresDay"));
             data.pacts.put(pair, dp);
+        }
+
+        ListTag owedList = tag.getList("localOwed", Tag.TAG_COMPOUND);
+        for (int i = 0; i < owedList.size(); i++) {
+            CompoundTag ot = owedList.getCompound(i);
+            if (!ot.hasUUID("villageId"))
+                continue;
+            long deniers = ot.getLong("deniers");
+            if (deniers > 0L)
+                data.localOwed.put(ot.getUUID("villageId"), deniers);
         }
         return data;
     }

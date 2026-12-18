@@ -26,6 +26,14 @@ public final class FeudalConfig {
     public static ModConfigSpec.IntValue BANKRUPT_DAILY_PENALTY;
     public static ModConfigSpec.IntValue UNREST_THRESHOLD;
     public static ModConfigSpec.IntValue CRITICAL_UNREST_THRESHOLD;
+    public static ModConfigSpec.IntValue FIEF_MIN_SEAT_LEVEL;
+    public static ModConfigSpec.IntValue FIEF_MAX_ATTACH_DISTANCE;
+    public static ModConfigSpec.IntValue FIEF_CROWN_TAX_PERCENT;
+    public static ModConfigSpec.IntValue FIEF_SEAT_AUTONOMY_BONUS;
+    public static ModConfigSpec.IntValue FIEF_REVOKE_LOYALTY_PENALTY;
+    public static ModConfigSpec.IntValue CROWN_CLAIM_DURATION_DAYS;
+    public static ModConfigSpec.IntValue SHATTER_MIN_VILLAGES;
+    public static ModConfigSpec.IntValue SHATTER_LOW_LOYALTY_AVERAGE;
 
     public record Settings(boolean enabled, int fullAuthorityDistance, int roadFullAuthorityDistance,
             int authorityFalloffDistance, double minDistanceAuthority, double roadAuthorityBonus, int defaultLoyalty,
@@ -33,9 +41,12 @@ public final class FeudalConfig {
             int roadDailyLoyaltyBonus, int peaceDailyLoyaltyBonus, int developedSeatDailyLoyaltyBonus,
             int taxReliefDurationDays, int taxReliefDailyLoyaltyBonus, int maxDistanceDailyPenalty,
             int warExhaustionStartDays, int raidLossMemoryDays, int raidLossDailyPenalty, int bankruptDailyPenalty,
-            int unrestThreshold, int criticalUnrestThreshold) {
+            int unrestThreshold, int criticalUnrestThreshold, int fiefMinSeatLevel, int fiefMaxAttachDistance,
+            int fiefCrownTaxPercent, int fiefSeatAutonomyBonus, int fiefRevokeLoyaltyPenalty,
+            int crownClaimDurationDays, int shatterMinVillages, int shatterLowLoyaltyAverage) {
         public static final Settings DEFAULT = new Settings(
-                true, 200, 450, 600, 0.20, 0.20, 75, 45, 3, 60, 2, 1, 1, 10, 4, 4, 10, 10, 3, 2, 40, 20);
+                true, 200, 450, 600, 0.20, 0.20, 75, 45, 3, 60, 2, 1, 1, 10, 4, 4, 10, 10, 3, 2, 40, 20,
+                3, 600, 50, 2, 20, 45, 5, 30);
     }
 
     private FeudalConfig() {}
@@ -87,6 +98,22 @@ public final class FeudalConfig {
                 .defineInRange("unrestThreshold", 40, 1, 90);
         CRITICAL_UNREST_THRESHOLD = b.comment("Critical loyalty threshold below which tax falls to 25% and secession looms.")
                 .defineInRange("criticalUnrestThreshold", 20, 1, 80);
+        FIEF_MIN_SEAT_LEVEL = b.comment("Minimum town hall level required for a member village to become a regional fief seat.")
+                .defineInRange("fiefMinSeatLevel", 3, 1, 10);
+        FIEF_MAX_ATTACH_DISTANCE = b.comment("Maximum horizontal distance in blocks between a fief seat and an attached village.")
+                .defineInRange("fiefMaxAttachDistance", 600, 64, 10000);
+        FIEF_CROWN_TAX_PERCENT = b.comment("Percentage of daily tax collected from a fief that goes to the crown (remainder stays at the seat).")
+                .defineInRange("fiefCrownTaxPercent", 50, 0, 100);
+        FIEF_SEAT_AUTONOMY_BONUS = b.comment("Daily loyalty bonus granted to a village elevated as a regional fief seat.")
+                .defineInRange("fiefSeatAutonomyBonus", 2, 0, 10);
+        FIEF_REVOKE_LOYALTY_PENALTY = b.comment("Immediate loyalty penalty applied to the seat when a regional fief is revoked (half to attached villages).")
+                .defineInRange("fiefRevokeLoyaltyPenalty", 20, 0, 100);
+        CROWN_CLAIM_DURATION_DAYS = b.comment("Duration in kingdom days for historical crown claims over seceded realms.")
+                .defineInRange("crownClaimDurationDays", 45, 1, 365);
+        SHATTER_MIN_VILLAGES = b.comment("Minimum total villages a kingdom must hold to be eligible for imperial realm shattering.")
+                .defineInRange("shatterMinVillages", 5, 4, 50);
+        SHATTER_LOW_LOYALTY_AVERAGE = b.comment("Maximum average non-capital loyalty eligible to trigger imperial realm shattering.")
+                .defineInRange("shatterLowLoyaltyAverage", 30, 5, 60);
         b.pop();
     }
 
@@ -113,6 +140,14 @@ public final class FeudalConfig {
                 RAID_LOSS_DAILY_PENALTY.get(),
                 BANKRUPT_DAILY_PENALTY.get(),
                 UNREST_THRESHOLD.get(),
-                CRITICAL_UNREST_THRESHOLD.get());
+                CRITICAL_UNREST_THRESHOLD.get(),
+                FIEF_MIN_SEAT_LEVEL.get(),
+                FIEF_MAX_ATTACH_DISTANCE.get(),
+                FIEF_CROWN_TAX_PERCENT.get(),
+                FIEF_SEAT_AUTONOMY_BONUS.get(),
+                FIEF_REVOKE_LOYALTY_PENALTY.get(),
+                CROWN_CLAIM_DURATION_DAYS.get(),
+                SHATTER_MIN_VILLAGES.get(),
+                SHATTER_LOW_LOYALTY_AVERAGE.get());
     }
 }

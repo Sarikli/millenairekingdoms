@@ -107,13 +107,12 @@ public final class EconomyService {
             java.util.Set<UUID> connected, com.millenairekingdoms.roads.RoadConfig.Settings roadCfg,
             com.millenairekingdoms.feudal.FeudalSavedData feudalData,
             com.millenairekingdoms.feudal.FeudalConfig.Settings feudalCfg) {
-        long raw = (long) centerLevel(PoliticsService.village(level, member)) * DENIERS_PER_LEVEL
-                + (connected.contains(member) ? roadCfg.connectedVillageDailyBonus() : 0L);
+        long gross = com.millenairekingdoms.feudal.FiefService.grossMemberIncome(
+                level, data, kingdom, member, connected, roadCfg, feudalData, feudalCfg);
         if (feudalCfg == null || !feudalCfg.enabled() || kingdom == null || member.equals(kingdom.capital()))
-            return raw;
-        double eff = com.millenairekingdoms.feudal.AuthorityService.taxEfficiency(
-                level, data, feudalData, kingdom.id(), member, Math.max(0L, data.day()), feudalCfg);
-        return Math.round(raw * eff);
+            return gross;
+        boolean inFief = feudalData != null && feudalData.fiefGoverningVillage(kingdom.id(), member) != null;
+        return com.millenairekingdoms.feudal.FiefService.crownShare(gross, inFief, feudalCfg);
     }
 
     /**
@@ -156,19 +155,29 @@ public final class EconomyService {
         BuildingInventory storage = storage(level, kingdom);
         if (storage == null)
             return 0;
-        long remaining = owed;
+        long delivered = deliverCoinsToStorage(level, storage, owed);
+        if (delivered == 0)
+            return 0;
+        data.delivered(kingdomId, delivered);
+        long remaining = owed - delivered;
+        LOGGER.info("Kingdom {}: {} deniers placed in the capital storage ({} still owed).", kingdom.name(), delivered,
+                remaining);
+        return delivered;
+    }
+
+    /** Places up to {@code amount} deniers as Millénaire coins into {@code storage} without forcing unloaded chunks. */
+    public static long deliverCoinsToStorage(ServerLevel level, BuildingInventory storage, long amount) {
+        if (level == null || storage == null || amount <= 0L)
+            return 0L;
+        long remaining = amount;
         for (Coin coin : COINS) {
             int want = (int) Math.min(remaining / coin.value(), MAX_COINS_PER_DELIVERY);
             if (want > 0)
                 remaining -= (long) storage.add(level, coin.item().get(), want) * coin.value();
         }
-        long delivered = owed - remaining;
-        if (delivered == 0)
-            return 0;
-        markChanged(level, storage);
-        data.delivered(kingdomId, delivered);
-        LOGGER.info("Kingdom {}: {} deniers placed in the capital storage ({} still owed).", kingdom.name(), delivered,
-                remaining);
+        long delivered = amount - remaining;
+        if (delivered > 0L)
+            markChanged(level, storage);
         return delivered;
     }
 

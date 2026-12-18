@@ -30,8 +30,15 @@ public final class KingdomDay {
             data.startDay(day, Map.of());
         else if (day > data.day())
             run(level, data, day);
-        else if (level.getGameTime() % DELIVERY_RETRY_TICKS == 0 && !data.owed().isEmpty())
-            EconomyService.deliverAll(level, data);
+        else if (level.getGameTime() % DELIVERY_RETRY_TICKS == 0) {
+            if (!data.owed().isEmpty())
+                EconomyService.deliverAll(level, data);
+            if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                if (!feudal.localOwed().isEmpty())
+                    com.millenairekingdoms.feudal.FiefService.deliverAll(level, feudal);
+            }
+        }
     }
 
     /**
@@ -59,6 +66,12 @@ public final class KingdomDay {
         long previous = data.day();
         if (!EconomyService.runDay(level, data, day))
             return false;
+        try {
+            com.millenairekingdoms.feudal.FiefService.runDay(level, data, day);
+        } catch (RuntimeException e) {
+            LOGGER.error("[Kingdoms] Daily regional fief tax delivery of day {} failed; pending balances stay owed.",
+                    day, e);
+        }
         int released = data.releaseUnruledJoinRequests();
         if (released > 0)
             LOGGER.info("[Kingdoms] Withdrew {} unresolved applications to kingdoms now governed by NPCs.", released);
@@ -97,6 +110,11 @@ public final class KingdomDay {
             com.millenairekingdoms.feudal.LoyaltyService.stepDay(level, data, day);
         } catch (RuntimeException e) {
             LOGGER.error("[Kingdoms] Daily feudal loyalty update of day {} failed; next day evaluates again.", day, e);
+        }
+        try {
+            com.millenairekingdoms.feudal.SecessionService.stepDay(level, data, day);
+        } catch (RuntimeException e) {
+            LOGGER.error("[Kingdoms] Daily secession check of day {} failed; next day evaluates again.", day, e);
         }
         return true;
     }

@@ -46,6 +46,9 @@ public final class AtlasViews {
                             .toList();
         var colors = AtlasColors.get(level);
         colors.ensure(data.kingdoms().stream().map(KingdomSavedData.Kingdom::id).toList());
+        boolean feudalEnabled = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        var feudal = feudalEnabled ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        long feudalDay = Math.max(0L, data.day());
         if (sites.size() > AtlasSnapshotAssembler.MAX_SITES)
             throw new IllegalStateException("Visible atlas exceeds supported snapshot bound");
         var fingerprint = new StringBuilder(level.dimension().location().toString());
@@ -67,14 +70,29 @@ public final class AtlasViews {
                     .append(v.getVillageTypeId())
                     .append('/')
                     .append(colors.color(owner));
-            if (owner != null)
+            if (owner != null) {
                 fingerprint.append('/').append(data.kingdom(owner).name());
+                if (feudal != null) {
+                    var f = feudal.fiefGoverningVillage(owner, v.getId().uuid());
+                    if (f != null)
+                        fingerprint.append('/').append(f.id()).append('/').append(v.getId().uuid().equals(f.seatVillageId()));
+                }
+            }
         }
         data.wars()
                 .stream()
                 .filter(w -> w.status() == KingdomSavedData.WarStatus.ACTIVE)
                 .sorted(Comparator.comparing(KingdomSavedData.War::id))
                 .forEach(w -> fingerprint.append('/').append(w.id()));
+        if (feudal != null) {
+            feudal.allClaims()
+                    .stream()
+                    .filter(c -> feudalDay <= c.expiresDay())
+                    .sorted(Comparator.comparing(com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim::claimantKingdomId)
+                            .thenComparing(com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim::targetKingdomId))
+                    .forEach(c -> fingerprint.append('/').append(c.claimantKingdomId())
+                            .append('>').append(c.targetKingdomId()).append('@').append(c.expiresDay()));
+        }
         view.putString(
                 "revision", UUID.nameUUIDFromBytes(fingerprint.toString().getBytes(StandardCharsets.UTF_8)).toString());
         view.putInt("total", sites.size());
@@ -118,6 +136,14 @@ public final class AtlasViews {
                 tag.putUUID("kingdom", owner);
                 tag.putString("kingdomName", data.kingdom(owner).name());
                 ids.add(owner);
+                if (feudal != null) {
+                    var f = feudal.fiefGoverningVillage(owner, id);
+                    if (f != null) {
+                        tag.putUUID("fief", f.id());
+                        tag.putString("fiefName", f.name());
+                        tag.putBoolean("fiefSeat", id.equals(f.seatVillageId()));
+                    }
+                }
             }
             list.add(tag);
         }
@@ -151,6 +177,23 @@ public final class AtlasViews {
                 wars.add(t);
             }
         view.put("wars", wars);
+        if (feudal != null) {
+            var claims = new ListTag();
+            for (var c : feudal.allClaims()) {
+                if (feudalDay <= c.expiresDay()
+                        && (ids.contains(c.claimantKingdomId()) || ids.contains(c.targetKingdomId()))) {
+                    var t = new CompoundTag();
+                    t.putUUID("claimant", c.claimantKingdomId());
+                    t.putUUID("target", c.targetKingdomId());
+                    t.putUUID("formerCapital", c.formerCapitalId());
+                    t.putLong("createdDay", c.createdDay());
+                    t.putLong("expiresDay", c.expiresDay());
+                    t.putString("reason", c.reason());
+                    claims.add(t);
+                }
+            }
+            view.put("claims", claims);
+        }
         request.event().ifPresent(id -> {
             var event = HistoryHooks.store(level).get(id);
             if (event == null || !event.dimension().equals(level.dimension().location().toString()))
@@ -290,6 +333,23 @@ public final class AtlasViews {
                 out.putBoolean("storageLoaded", treasuryLoaded(level, k));
                 if (out.getBoolean("storageLoaded"))
                     out.putLong("treasury", TreasuryService.stored(level, k).value());
+            }
+            if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                long feudalDay = Math.max(0L, data.day());
+                out.putInt("fiefCount", feudal.fiefsForKingdom(id).size());
+                var claims = new ListTag();
+                for (var c : feudal.activeClaimsOf(id, feudalDay)) {
+                    var t = new CompoundTag();
+                    t.putUUID("claimant", c.claimantKingdomId());
+                    t.putUUID("target", c.targetKingdomId());
+                    var targetRealm = data.kingdom(c.targetKingdomId());
+                    t.putString("targetName", targetRealm == null ? "?" : targetRealm.name());
+                    t.putLong("expiresDay", c.expiresDay());
+                    t.putString("reason", c.reason());
+                    claims.add(t);
+                }
+                out.put("claims", claims);
             }
         }
         return out;

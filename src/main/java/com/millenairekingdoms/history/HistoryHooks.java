@@ -233,10 +233,21 @@ public final class HistoryHooks {
             return realm(level, id, k.getString("name"), k.getUUID("capital"));
         };
         for (var k : newKingdoms.values())
-            if (!oldKingdoms.containsKey(k.getUUID("id")))
-                out.add(event(level, HistoryEvent.Kind.FOUNDING, k.getUUID("id").toString(),
-                        List.of(describe.apply(k.getUUID("id"))), List.of(place(level, k.getUUID("capital"))), null, "",
-                        "RECORDED_FOUNDING", "FOUNDED", Map.of()));
+            if (!oldKingdoms.containsKey(k.getUUID("id"))) {
+                var capitalId = k.getUUID("capital");
+                var priorOwner = oldOwners.get(capitalId);
+                if (priorOwner != null && !priorOwner.getUUID("kingdom").equals(k.getUUID("id"))) {
+                    UUID formerId = priorOwner.getUUID("kingdom");
+                    out.add(event(level, HistoryEvent.Kind.FOUNDING, k.getUUID("id").toString(),
+                            List.of(describe.apply(k.getUUID("id")), describe.apply(formerId)),
+                            List.of(place(level, capitalId)), null, "", "SECESSION", "SECEDED",
+                            Map.of("formerSuzerain", formerId.toString())));
+                } else {
+                    out.add(event(level, HistoryEvent.Kind.FOUNDING, k.getUUID("id").toString(),
+                            List.of(describe.apply(k.getUUID("id"))), List.of(place(level, capitalId)), null, "",
+                            "RECORDED_FOUNDING", "FOUNDED", Map.of()));
+                }
+            }
         for (var r : index(after, "receipts", "id").values())
             if (r.getBoolean("transferred") && !receipts.containsKey(r.getUUID("id"))) {
                 var village = r.getUUID("target");

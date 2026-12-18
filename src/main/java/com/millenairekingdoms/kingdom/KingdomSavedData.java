@@ -607,6 +607,65 @@ public final class KingdomSavedData extends SavedData {
         return released;
     }
 
+    /** Specification for a newly formed realm breaking away from a parent kingdom in one atomic transaction. */
+    public record SecessionSpec(String name, UUID capital, Set<UUID> members) {
+        public SecessionSpec {
+            java.util.Objects.requireNonNull(name, "name");
+            java.util.Objects.requireNonNull(capital, "capital");
+            var all = new java.util.LinkedHashSet<UUID>();
+            all.add(capital);
+            if (members != null)
+                all.addAll(members);
+            members = Set.copyOf(all);
+        }
+    }
+
+    /**
+     * Atomically carves one or more new living petty kingdoms out of {@code parentKingdomId}.
+     * The parent kingdom keeps its capital and ruler; villages in active raids cannot secede.
+     */
+    public java.util.List<Kingdom> secede(UUID parentKingdomId, java.util.List<SecessionSpec> breakaways) {
+        Kingdom parent = kingdom(parentKingdomId);
+        check(parent != null && !parent.fallen(), "Unknown or fallen parent kingdom.");
+        check(breakaways != null && !breakaways.isEmpty(), "At least one breakaway realm is required.");
+        Set<String> usedNames = new HashSet<>();
+        state.kingdoms.values().forEach(k -> usedNames.add(k.name.toLowerCase(java.util.Locale.ROOT)));
+        Set<UUID> movingVillages = new HashSet<>();
+
+        var kingdoms = new HashMap<>(state.kingdoms);
+        var membership = new HashMap<>(state.membership);
+        var revisions = new HashMap<>(state.revisions);
+        var created = new java.util.ArrayList<Kingdom>(breakaways.size());
+
+        for (SecessionSpec spec : breakaways) {
+            check(spec != null, "Secession specification cannot be null.");
+            String cleanName = spec.name.strip();
+            check(!cleanName.isEmpty() && cleanName.length() <= 64
+                            && cleanName.codePoints().noneMatch(Character::isISOControl),
+                    "Kingdom name must contain 1-64 printable characters.");
+            check(usedNames.add(cleanName.toLowerCase(java.util.Locale.ROOT)),
+                    "Kingdom name already exists in this dimension.");
+            check(spec.members().contains(spec.capital()), "Breakaway capital must be a member of its new realm.");
+            for (UUID v : spec.members()) {
+                check(parentKingdomId.equals(owner(v)), "Seceding village must belong to parent kingdom.");
+                check(!v.equals(parent.capital), "Parent kingdom capital cannot secede.");
+                check(!involves(v), "Village in an active raid cannot secede mid-battle.");
+                check(movingVillages.add(v), "Village cannot belong to multiple breakaway realms.");
+            }
+            Kingdom realm = new Kingdom(UUID.randomUUID(), cleanName, spec.capital(), true, null);
+            kingdoms.put(realm.id, realm);
+            for (UUID v : spec.members()) {
+                membership.put(v, realm.id);
+                revisions.put(v, Math.addExact(revision(v), 1L));
+            }
+            created.add(realm);
+        }
+
+        publish(new State(kingdoms, membership, revisions, state.progress, state.active, state.receipts, state.last,
+                state.wars, state.rulers, state.ledger));
+        return java.util.List.copyOf(created);
+    }
+
     /**
      * A player's own village becomes the capital of a new kingdom ruled by that player, in one snapshot.
      * Ownership, development and distance checks belong to the caller.
