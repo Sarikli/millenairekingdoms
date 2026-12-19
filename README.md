@@ -1,7 +1,7 @@
 # Millénaire Kingdoms
 
-> **1.2.5 - By Royal Decree.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.2.5) · [changelog](CHANGELOG.md) · [developer guide](docs/DEVELOPER_GUIDE.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
-> Fixes daily Royal Roads route-planning lag/timeouts on large kingdoms, enforces straight river bridges and strict village boundary exclusion, syncs the Diplomacy tab's village-join kingdom selector, and prevents Virtual Economy surplus from overfilling Town Hall chests.
+> **1.3.0 - Feudalism & Diplomacy.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.3.0) · [changelog](CHANGELOG.md) · [developer guide](docs/DEVELOPER_GUIDE.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
+> Introduces distance-based administrative authority, village loyalty and cultural integration, regional fiefs, secession and realm shattering, vassal kingdoms with physical tribute caravans, defensive pacts, a 4-option peace terms table, NPC diplomacy autonomy, the **Rulership -> Feudal** UI, and the Royal Road overlap fix.
 
 A medieval kingdom layer for [Millénaire](https://millenaire.org) villages: NPC kingdoms with their own capitals,
 player rulers, diplomacy, war and peace, conquest through native raids and persistent unattended strategic engagements, daily taxes paid into a capital
@@ -13,13 +13,13 @@ Addon generation hooks use original building plans to complete natural capitals;
 
 | | |
 |---|---|
-| Stable version | 1.2.5 - By Royal Decree |
+| Stable version | 1.3.0 - Feudalism & Diplomacy |
 | Minecraft | 1.21.1 |
 | Loader | NeoForge 21.1.259 |
 | Required dependency | Millénaire 9.1.1 |
 | Java | 21 |
 | Mod ID | `millenairekingdoms` |
-| Network protocol | 12 (compatible with 1.2.4 / 1.2.5) |
+| Network protocol | 13 (matching 1.3.0 client and server required) |
 | Languages | All 26 original Millénaire locales; new translations are AI/machine-assisted drafts pending native review |
 
 See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.md), [developer guide](docs/DEVELOPER_GUIDE.md), and [architecture guide](docs/ARCHITECTURE.md).
@@ -27,7 +27,7 @@ See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.
 ## Features
 
 - **Kingdom screen.** Press **K** (rebindable under Controls → Key Binds → Millénaire Kingdoms) or run `/kingdom`.
-  Five main tabs: My Kingdom, Military, Diplomacy, Treasury and Rulership. Open **Construction**, **Shipping**, and **Roads** using the buttons inside Rulership; click Rulership or press Esc to return. Greyed-out buttons explain why they are disabled,
+  Five main tabs: My Kingdom, Military, Diplomacy, Treasury and Rulership. Open **Construction**, **Shipping**, **Roads**, and **Feudal** using the buttons inside Rulership; click Rulership or press Esc to return. Greyed-out buttons explain why they are disabled,
   and every action is checked again on the server.
 - **Chronicles and political atlas.** Open History/Tarihçe at the kingdom screen's bottom-left. Read kingdom/world events, search fallen archives, filter dates/types and locate known historical places on a separate full-screen political atlas. All settlements of one kingdom share a persistent color/name; native village icons, capital crowns, zoom/pan and information connect to village/kingdom history. Ocean scanning and territorial polygon rendering are removed. Old founding dates stay unknown; original NPC work and real financial/cargo rules remain.
 - **Player rulership.** Claim an unruled kingdom at its capital with a combined Millénaire reputation of 160000 or more.
@@ -55,6 +55,7 @@ See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.
 - **Royal shipments & Royal Roads.** Link member villages into a kingdom highway network through **Rulership → Roads** (`/kingdom road build`). Chunk-free routing shapes smooth curved roads, graded causeways, milestones, and reusable single/multi-arch river bridges without forcing chunks or harming village structures/farms. Road-connected villages travel `38%` faster on Royal Shipments, earn `+2` deniers/day, and discount expedition fees by `25%`.
 - **Physical caravans, marching armies & banditry.** Road-linked shipments appear near players as cultural merchants leading 1–3 chested pack mules; distant expeditions (`>= 128` blocks) march as bannered squads to the target perimeter before launching the native raid. Foreign and independent players can ambush non-allied caravans and armies for dropped cargo and denier fees (losing Millénaire reputation and recording Chronicles while own-kingdom parties, mobs, and environmental damage stay protected).
 - **Virtual economy for unloaded villages.** Bounded background tracking mirrors daily building `abstracted_production` and resident `requiredGoods` into a virtual Town Hall buffer, accrues up to 75% build-time credit for unloaded projects with one-way hand-off on load, and supplies unloaded Royal Shipments without forcing chunks.
+- **Feudalism & Diplomacy (1.3.0).** Manage village loyalty, cultural integration, tax relief, regional fiefs (`50/50` local tax retention), vassal contracts, physical tribute caravans, defensive pacts (with vanguard interception and wartime aid), diplomatic inbox proposals, and the 4-option Peace Terms Table (`WHITE_PEACE`, `WAR_REPARATIONS`, `CEDE_TERRITORY`, `FORCED_VASSALIZATION`) inside **Rulership -> Feudal**.
 - **Capital ethos.** Exact native capital types give a Warlike, Peaceful, Traditionalist, Industrious or Pragmatic ethos. Bounded NPC decisions use the same paid services, actual needs/reserves and persistent cooldowns. War increases military preference for every type; player rule excludes new NPC economics.
 
 Existing per-world configuration values remain in effect until edited. Configurable chances, distances and intervals can be adjusted per world. See the bilingual [player/operator guide](docs/1.2.0_USER_GUIDE.md) and [save/downgrade policy](docs/1.2.0_SAVE_COMPATIBILITY.md).
@@ -80,6 +81,7 @@ The main sections are:
 - `royalRoads`: segment distance, deep ocean limit, daily material progress, frontier worker range, inactive completion duration, bridge width, and road bonuses.
 - `royalMarches`: caravan/army spawning (`88`/`96` block hysteresis), army march speed, skirmish distance, and player banditry reputation penalties.
 - `virtualEconomy`: unloaded village simulation cadence, catch-up cap, virtual Town Hall buffer cap, construction credit days/speed-up, and unloaded shipment support.
+- `feudalism`: authority distance thresholds, loyalty deltas, cultural integration days, tax relief, regional fief limits, secession/shattering rules, vassal tribute, auto-defense, defensive pacts, diplomatic proposal expiry, and vassal caps.
 
 Base political keys and defaults are listed in the [user guide](docs/USER_GUIDE.md#7-settings-millenairekingdoms-servertoml).
 
@@ -97,6 +99,7 @@ The kingdom screen covers everything a player needs. The commands below remain a
 /kingdom join <kingdom> | accept <village> | refuse <village> | found <name>
 /kingdom raid <target> [source] | raid status | raid cancel
 /kingdom road build <villageA> <villageB> | road status | road cancel
+/kingdom feudal status | relief <village> | fief create/attach/detach/revoke | pact propose/break | vassal offer/protect/release/independence
 /kingdom treasury | treasury withdraw <deniers>
 ```
 
@@ -111,6 +114,7 @@ The kingdom screen covers everything a player needs. The commands below remain a
 /kingdoms founding status
 /kingdoms economy explain <kingdom>
 /kingdoms road status <kingdom>
+/kingdoms feudal status <kingdom>
 /kingdoms recovery ...
 /kingdoms test conquest | status | villages    (testing only, skips military readiness)
 ```
@@ -120,7 +124,7 @@ Village targets and operator kingdom targets accept exact names or UUIDs. Quote 
 
 ## Save format
 
-Kingdom data is stored per dimension in `data/millenairekingdoms_kingdoms.dat`, currently using save format 7. Road segments (`data/millenairekingdoms_roads.dat`), active marches (`data/millenairekingdoms_marches.dat`), and unloaded village buffers (`data/millenairekingdoms_virtual_economy.dat`) each use versioned format 1. Financial, construction, shipment and history stores are versioned separately; see the [current compatibility policy](docs/1.2.0_SAVE_COMPATIBILITY.md) and [architecture guide](docs/ARCHITECTURE.md).
+Kingdom data is stored per dimension in `data/millenairekingdoms_kingdoms.dat`, currently using save format 7. Road segments (`data/millenairekingdoms_roads.dat`), active marches (`data/millenairekingdoms_marches.dat`), unloaded village buffers (`data/millenairekingdoms_virtual_economy.dat`), and feudalism/diplomacy records (`data/millenairekingdoms_feudal.dat`) each use versioned format 1. Financial, construction, shipment and history stores are versioned separately; see the [current compatibility policy](docs/1.2.0_SAVE_COMPATIBILITY.md) and [architecture guide](docs/ARCHITECTURE.md).
 
 - Political registry formats 1–6 remain readable and migrate lazily; format 7 retains causal publication identity (`autoResolve` defaults cleanly when absent).
 - Downgrading requires a matching whole-world backup. Older addons do not understand all new records or pending paid work.

@@ -1,6 +1,6 @@
 # Current architecture and safe modification guide
 
-Applies to 1.2.5, based on original Millénaire 9.1.1 / Minecraft 1.21.1 / NeoForge 21.1.259 / Java 21.
+Applies to 1.3.0, based on original Millénaire 9.1.1 / Minecraft 1.21.1 / NeoForge 21.1.259 / Java 21.
 
 ## Authority and boundaries
 
@@ -19,7 +19,8 @@ Applies to 1.2.5, based on original Millénaire 9.1.1 / Minecraft 1.21.1 / NeoFo
 | Unloaded virtual economy | VirtualEconomySavedData / VirtualEconomyService (`VirtualConstructionCredit`) / VirtualEconomyRuntime / VirtualConstructionBoosts | Bounded round-robin simulation of `abstracted_production` and `requiredGoods` into a virtual Town Hall buffer with reserved free physical chest slots, plus unloaded construction credit handed off one-way on chunk load. |
 | Historical facts | HistoryHooks/Recovery/Store | Causal UUIDs and immutable names/facts; no retroactive invented founding dates. Presentation (`ChronicleNarrator`) never changes stored facts. |
 | Discovery and atlas presentation | HistoryVisibility, AtlasViews/Colors | Authorized native settlements and durable colors; no ocean scanner/geometry worker. Old cache bytes are not reclaimed. |
-| UI/network | KingdomActions/Screens, payload codecs, client package (`KingdomScreen`, `KingdomCoreTabs`, `KingdomRoyalTabs`) | Bound requests and main-thread server revalidation (Protocol `12`). Client snapshots/prices are not authority. |
+| UI/network | KingdomActions/Screens, `RoyalFeudalView`, payload codecs, client package (`KingdomScreen`, `KingdomCoreTabs`, `KingdomRoyalTabs`, `KingdomFeudalTabs`) | Bound requests and main-thread server revalidation (Protocol `13`). Client snapshots/prices are not authority. |
+| Feudalism and diplomacy | `FeudalSavedData` / `FeudalConfig` / `AuthorityService` / `LoyaltyService` / `FiefService` / `SecessionService` / `VassalService` / `FeudalDiplomacyService` | Dedicated format-1 store (`millenairekingdoms_feudal.dat`); chunk-free authority, loyalty, fiefs, secession, vassals, tribute caravans, defensive pacts, and 4-option peace terms table. |
 
 ```mermaid
 flowchart LR
@@ -70,15 +71,15 @@ RoyalEconomicReservations and the capital lock prevent overlapping new money/car
 
 ## Persistence and compatibility
 
-| Format | 1.2.5 policy |
+| Format | 1.3.0 policy |
 | --- | --- |
 | Native 9.1.1 data | Original dependency and serializers unchanged |
 | Political registry 7 / HistoryEvent 1 | Existing supported readers/identities retained (`autoResolve` optional with safe `false` default) |
-| Road / March / VirtualEconomy SavedData 1 | Dedicated format-1 per-dimension stores (`millenairekingdoms_roads.dat`, `_marches.dat`, `_virtual_economy.dat`) |
+| Road / March / VirtualEconomy / Feudal SavedData 1 | Dedicated format-1 per-dimension stores (`millenairekingdoms_roads.dat`, `_marches.dat`, `_virtual_economy.dat`, `_feudal.dat`) |
 | Strategic war operation 1 / independent operation 2 | Persisted records; strict fields and frozen dice retained |
 | Payment 1 / construction order 5 / recovery audit 2 / shipment 1 | Unchanged financial/native protocols |
 | AtlasColors 1 and existing discovery | Retained bytes/visibility rules |
-| Network 12 | Compatible across 1.2.4 and 1.2.5 clients/servers for raid mode toggle, Royal Roads actions, and synced road state |
+| Network 13 | Matching 1.3.0 clients and servers required (adds feudal actions, inbox proposals, peace terms table, and Atlas feudal fields) |
 
 Whole-world backups precede upgrades. Reading old supported data is tested; downgrading a world containing new independent military records to 1.2.0 is not supported. Future/corrupt files must remain byte-preserved and block unsafe replay. Do not delete old journals, pending evidence or incompatible fields to obtain a passing test.
 

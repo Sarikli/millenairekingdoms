@@ -321,6 +321,27 @@ final class AtlasScreen extends Screen {
             line(t("members", info.getInt("memberCount")));
             line(info.getString("ruler").isBlank() ? t("npc_government") : t("ruler", info.getString("ruler")));
             line(info.getBoolean("war") ? t("war", info.getString("opponent")) : t("peace"));
+            if (info.contains("suzerainName")) {
+                line(t("suzerain", info.getString("suzerainName"), info.getInt("tributePercent")));
+            }
+            for (var raw : info.getList("vassals", 10)) {
+                var v = (CompoundTag) raw;
+                line(t("vassal_entry", v.getString("vassalName"), v.getInt("tributePercent")));
+            }
+            for (var raw : info.getList("pacts", 10)) {
+                var p = (CompoundTag) raw;
+                line(t("pact_entry", p.getString("allyName"), p.getLong("expiresDay")));
+            }
+            UUID infoId = info.hasUUID("id") ? info.getUUID("id") : null;
+            for (var raw : info.getList("claims", 10)) {
+                var c = (CompoundTag) raw;
+                if (infoId != null && c.hasUUID("claimant") && infoId.equals(c.getUUID("claimant"))) {
+                    line(t("claim_entry", c.getString("targetName"), c.getLong("expiresDay")));
+                }
+            }
+            if (info.getInt("fiefCount") > 0) {
+                line(t("fiefs", info.getInt("fiefCount")));
+            }
             if (info.getBoolean("economicRights")) {
                 line(t("income", info.getLong("income")));
                 line(t("owed", info.getLong("owed")));

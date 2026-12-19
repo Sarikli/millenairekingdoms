@@ -387,7 +387,7 @@ public final class RoyalConstructionGuiGameTests {
                             + "a".repeat(100));
             KingdomActionPayload.CODEC.encode(buffer, payload);
             h.assertTrue(
-                    KingdomActionPayload.CODEC.decode(buffer).equals(payload) && KingdomNetwork.VERSION.equals("12"),
+                    KingdomActionPayload.CODEC.decode(buffer).equals(payload) && KingdomNetwork.VERSION.equals("13"),
                     "Actual bounded wire codec preserves server offer IDs and longer real registry identifiers");
             boolean rejected = false;
             try {

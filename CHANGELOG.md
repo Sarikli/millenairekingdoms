@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.3.0 - 2026-12-19 - Feudalism & Diplomacy
+
+- **Distance Authority & Village Loyalty (`AuthorityService`, `LoyaltyService`, `FeudalSavedData`, `FeudalConfig`):**
+  - Added per-dimension `data/millenairekingdoms_feudal.dat` (format `1`) kept separate from `KingdomSavedData` so existing `1.2.x` worlds upgrade cleanly without migration risk.
+  - Member villages calculate horizontal administrative authority against their governing seat (Kingdom Capital or assigned Fief Seat) with Royal Road bonuses and zero background chunk forcing.
+  - Tracked daily village loyalty (`0..100`), cultural integration progress, unrest/critical unrest tax penalties, raid defeat trauma, war exhaustion, bankruptcy penalties, and ruler-granted tax relief.
+- **Regional Fiefs, Two-Tier Secession & Realm Shattering (`FiefService`, `SecessionService`):**
+  - Developed non-capital member villages (town hall level `3+`) can be elevated as Regional Fief Seats, governing nearby villages within `600` blocks with a `50%` local / `50%` crown tax split.
+  - Prolonged critical unrest triggers fief-block secession or sovereign realm shattering (for realms with `5+` villages and low average loyalty), issuing `45`-day `CrownClaim`s and Chronicle records.
+- **Vassal Kingdoms & Tribute Caravans (`VassalService`, `RoadRouteSolver`, `MarchService`):**
+  - Added depth-1 vassal hierarchy (`max 3` vassals per suzerain), `25%` default tribute accrual, cross-border Royal Roads (`RoadSavedData.shortestAllowedPath`), and hybrid physical Tribute Caravans with coin-drop ambushes.
+  - Free suzerains automatically intercept external war declarations against vassals (or breach protection and dissolve the contract when busy); vassals can fight Independence Wars (`12`-day hold, `20`-day truce).
+- **Defensive Pacts, Diplomatic Vassalage & 4-Option Peace Table (`FeudalDiplomacyService`):**
+  - Added sovereign Defensive Pacts (`30`-day duration, max `2` per kingdom), vanguard ally interception, equal/weaker ally condemnation with `20%` wartime daily subsidy, and alliance-defense deterrence in NPC war evaluations.
+  - Added `OFFER_VASSALAGE` and `REQUEST_PROTECTION` via persisted `DiplomaticProposal` inbox (`5`-day expiry) and NPC personality/power/relation checks.
+  - Added 4-option Peace Terms Table: `WHITE_PEACE`, conserving `WAR_REPARATIONS` (immediate physical transfer when loaded, durable `50%`/day income garnishment when unloaded), atomic `CEDE_TERRITORY`, and `FORCED_VASSALIZATION`.
+- **Royal Road Overlap Fix (`ExistingRoadIndex`):**
+  - Fixed previously built Royal Roads overlapping newly planned roads across saves by indexing saved segments alongside physical road/bridge blocks.
+- **Feudal UI, Political Atlas, Commands & 26 Locales (`KingdomFeudalTabs`, `RoyalFeudalView`, `AtlasScreen`, `KingdomCommands`, `KingdomsCommands`):**
+  - Added **Rulership -> Feudal** (`Loyalty & Fiefs`, `Vassals & Pacts`, `Peace Table`), Diplomacy status badges, Military `Peace Table` shortcut, Economy deduction summary, and Political Atlas feudal info (fief count, suzerain, vassals, pacts, claims).
+  - Added `/kingdom feudal` player fallback commands and OP `/kingdoms feudal status <kingdom>`.
+  - Added `172` new localization keys across all `26` supported Millénaire locales (`1732` keys per locale; `en_us` and `tr_tr` fully authored, other locales use format-safe English drafts pending native review).
+- **Compatibility:**
+  - Bumped `KingdomNetwork.VERSION` to `13` (matching `1.3.0` clients and servers required).
+  - Remains backward-compatible with `1.2.x` saves (`data/millenairekingdoms_kingdoms.dat` format `7`, unchanged `millenaire-9.1.1.jar`).
+
 ## 1.2.5 - 2026-12-03 - By Royal Decree
 
 - **Royal Roads daily performance & timeout fix (`RoadService`, `RoadPlanner`):**

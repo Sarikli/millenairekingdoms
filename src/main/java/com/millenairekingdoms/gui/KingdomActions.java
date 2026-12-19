@@ -54,7 +54,23 @@ public final class KingdomActions {
         SHIPMENT_RESUME,
         SHIPMENT_CANCEL,
         ROAD_BUILD,
-        ROAD_CANCEL
+        ROAD_CANCEL,
+        FEUDAL_TAX_RELIEF,
+        FEUDAL_FIEF_CREATE,
+        FEUDAL_FIEF_ATTACH,
+        FEUDAL_FIEF_DETACH,
+        FEUDAL_FIEF_REVOKE,
+        FEUDAL_VASSAL_RELEASE,
+        FEUDAL_INDEPENDENCE_WAR,
+        FEUDAL_PACT_PROPOSE,
+        FEUDAL_PACT_BREAK,
+        FEUDAL_OFFER_VASSALAGE,
+        FEUDAL_REQUEST_PROTECTION,
+        FEUDAL_PROPOSAL_ACCEPT,
+        FEUDAL_PROPOSAL_REFUSE,
+        FEUDAL_PEACE_PROPOSE,
+        FEUDAL_PEACE_ACCEPT,
+        FEUDAL_PEACE_REFUSE
     }
     private static final Map<UUID, Long> LAST = new HashMap<>();
 
@@ -224,6 +240,201 @@ public final class KingdomActions {
                 com.millenairekingdoms.roads.RoadService.cancelPlayerRoad(player);
                 yield ok("road_cancelled", "Active royal road project cancelled.");
             }
+            case FEUDAL_TAX_RELIEF -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                com.millenairekingdoms.feudal.LoyaltyService.grantTaxRelief(
+                        level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                        ruled.id(), nonNull(first), cfg);
+                yield ok("feudal_tax_relief", "Granted tax relief to %s (%s days).",
+                        villageName(level, first), cfg.taxReliefDurationDays());
+            }
+            case FEUDAL_FIEF_CREATE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                var fief = com.millenairekingdoms.feudal.FiefService.createFief(
+                        level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                        ruled.id(), nonNull(first), r.text(), java.util.List.of(), cfg);
+                yield ok("feudal_fief_created", "Created regional fief %s.", fief.name());
+            }
+            case FEUDAL_FIEF_ATTACH -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                var fief = com.millenairekingdoms.feudal.FiefService.attachVillage(
+                        level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                        ruled.id(), nonNull(first), nonNull(second), cfg);
+                yield ok("feudal_fief_attached", "Attached %s to %s.",
+                        villageName(level, second), fief.name());
+            }
+            case FEUDAL_FIEF_DETACH -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                var fief = com.millenairekingdoms.feudal.FiefService.detachVillage(
+                        level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                        ruled.id(), nonNull(first), nonNull(second), cfg);
+                yield ok("feudal_fief_detached", "Detached %s from %s.",
+                        villageName(level, second), fief.name());
+            }
+            case FEUDAL_FIEF_REVOKE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                UUID fiefId = nonNull(first);
+                var existing = feudal.fief(fiefId);
+                String fName = existing == null ? fiefId.toString().substring(0, 8) : existing.name();
+                com.millenairekingdoms.feudal.FiefService.revokeFief(level, data, feudal, ruled.id(), fiefId, cfg);
+                yield ok("feudal_fief_revoked", "Revoked regional fief %s.", fName);
+            }
+            case FEUDAL_VASSAL_RELEASE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                UUID vassalId = nonNull(first);
+                com.millenairekingdoms.feudal.VassalService.releaseVassal(level, data, feudal, ruled.id(), vassalId);
+                yield ok("feudal_vassal_released", "Released %s from vassalage.", kingdomName(data, vassalId));
+            }
+            case FEUDAL_INDEPENDENCE_WAR -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var contract = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, ruled.id());
+                KingdomException.check(contract != null, "millenairekingdoms.feudal.not_a_vassal",
+                        "This kingdom is not currently a vassal.");
+                var war = PoliticsService.declareWar(player, contract.suzerainKingdomId().toString());
+                yield ok("feudal_independence_declared", "%s declared an Independence War against %s.",
+                        ruled.name(), kingdomName(data, war.defenderKingdom()));
+            }
+            case FEUDAL_PACT_PROPOSE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                UUID targetId = nonNull(first);
+                var outcome = com.millenairekingdoms.feudal.FeudalDiplomacyService.proposeDefensivePact(
+                        level, data, feudal, ruled.id(), targetId, true, cfg);
+                yield outcome.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED
+                        ? ok("feudal_pact_signed", "Signed a Defensive Pact with %s.", kingdomName(data, targetId))
+                        : ok("feudal_pact_proposed", "Sent a Defensive Pact proposal to %s.",
+                                kingdomName(data, targetId));
+            }
+            case FEUDAL_PACT_BREAK -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                UUID partnerId = nonNull(first);
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.breakDefensivePact(
+                        level, data, feudal, ruled.id(), partnerId);
+                yield ok("feudal_pact_broken", "Broke the Defensive Pact with %s.", kingdomName(data, partnerId));
+            }
+            case FEUDAL_OFFER_VASSALAGE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                UUID targetId = nonNull(first);
+                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 10L, 50L) : null;
+                var outcome = com.millenairekingdoms.feudal.FeudalDiplomacyService.offerVassalage(
+                        level, data, feudal, ruled.id(), targetId, pct, true, cfg);
+                yield outcome.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED
+                        ? ok("feudal_vassal_accepted", "%s accepted your vassalage offer.", kingdomName(data, targetId))
+                        : ok("feudal_vassal_offered", "Sent a vassalage offer to %s.", kingdomName(data, targetId));
+            }
+            case FEUDAL_REQUEST_PROTECTION -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                UUID targetId = nonNull(first);
+                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 15L, 50L) : null;
+                var outcome = com.millenairekingdoms.feudal.FeudalDiplomacyService.requestProtection(
+                        level, data, feudal, ruled.id(), targetId, pct, true, cfg);
+                yield outcome.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED
+                        ? ok("feudal_protection_accepted", "%s accepted your protection request.",
+                                kingdomName(data, targetId))
+                        : ok("feudal_protection_sent", "Sent a protection request to %s.",
+                                kingdomName(data, targetId));
+            }
+            case FEUDAL_PROPOSAL_ACCEPT -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.acceptProposal(
+                        level, data, feudal, ruled.id(), nonNull(first), cfg);
+                yield ok("feudal_proposal_accepted", "Diplomatic proposal accepted.");
+            }
+            case FEUDAL_PROPOSAL_REFUSE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(player.serverLevel());
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.refuseProposal(
+                        data, feudal, ruled.id(), nonNull(first));
+                yield ok("feudal_proposal_refused", "Diplomatic proposal refused.");
+            }
+            case FEUDAL_PEACE_PROPOSE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                var war = data.activeWar(ruled.id());
+                KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
+                        "No active war matches this peace proposal.");
+                com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind kind;
+                try {
+                    kind = com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.valueOf(r.text());
+                } catch (IllegalArgumentException invalid) {
+                    throw new KingdomException("millenairekingdoms.feudal.peace_terms_invalid",
+                            "Beneficiary must be a belligerent in this war.");
+                }
+                UUID ben = kind == com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.WHITE_PEACE
+                        ? null
+                        : nonNull(first);
+                long repAmount = kind == com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.WAR_REPARATIONS
+                        ? Math.max(0L, r.amount())
+                        : 0L;
+                UUID ceded = kind == com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.CEDE_TERRITORY
+                        ? nonNull(second)
+                        : null;
+                int pct = kind == com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.FORCED_VASSALIZATION
+                        ? (int) Math.clamp(r.amount() > 0L ? r.amount() : cfg.vassalDefaultTributePercent(), 10L, 50L)
+                        : 0;
+                var proposal = new com.millenairekingdoms.feudal.FeudalSavedData.PeaceProposal(
+                        war.id(), ruled.id(), kind, ben, repAmount, ceded, pct, Math.max(0L, data.day()));
+                var outcome = com.millenairekingdoms.feudal.FeudalDiplomacyService.proposePeaceTerms(
+                        level, data, feudal, ruled.id(), proposal, true, cfg);
+                yield outcome.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED
+                        ? ok("peace_made", "Peace made.")
+                        : ok("feudal_peace_proposed", "Peace terms sent to the opposing ruler.");
+            }
+            case FEUDAL_PEACE_ACCEPT -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var level = player.serverLevel();
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                var war = data.activeWar(ruled.id());
+                KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
+                        "No active war matches this peace proposal.");
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.acceptPeaceTerms(
+                        level, data, feudal, ruled.id(), war.id(), cfg);
+                yield ok("peace_made", "Peace made.");
+            }
+            case FEUDAL_PEACE_REFUSE -> {
+                var ruled = PoliticsService.ruledKingdom(player);
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(player.serverLevel());
+                var war = data.activeWar(ruled.id());
+                KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
+                        "No active war matches this peace proposal.");
+                var pending = feudal.peaceProposal(war.id());
+                KingdomException.check(pending != null && !ruled.id().equals(pending.proposerKingdomId()),
+                        "millenairekingdoms.feudal.peace_proposal_missing",
+                        "No pending peace terms proposal exists for this war.");
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.refusePeaceTerms(feudal, war.id());
+                yield ok("feudal_peace_refused", "Peace terms refused.");
+            }
         };
     }
 
@@ -248,6 +459,18 @@ public final class KingdomActions {
         if (id == null)
             throw new KingdomException("millenairekingdoms.gui.msg.nothing_selected", "Select something first.");
         return id;
+    }
+    private static String villageName(net.minecraft.server.level.ServerLevel level, UUID id) {
+        if (id == null)
+            return "?";
+        var v = PoliticsService.village(level, id);
+        return v == null ? id.toString().substring(0, 8) : PoliticsService.name(v);
+    }
+    private static String kingdomName(KingdomSavedData data, UUID id) {
+        if (id == null)
+            return "?";
+        var k = data.kingdom(id);
+        return k == null ? id.toString().substring(0, 8) : k.name();
     }
     private static Component ok(String key, String fallback, Object... args) {
         return Component.translatableWithFallback("millenairekingdoms.gui.msg." + key, fallback, args)

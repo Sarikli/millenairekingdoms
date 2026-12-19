@@ -1,6 +1,6 @@
 # Millénaire Kingdoms Developer Guide
 
-Welcome to the **Millénaire Kingdoms** codebase (`1.2.5`, Minecraft `1.21.1`, NeoForge `21.1.259`, Java `21`, pinned to unmodified `millenaire-9.1.1.jar`).
+Welcome to the **Millénaire Kingdoms** codebase (`1.3.0`, Minecraft `1.21.1`, NeoForge `21.1.259`, Java `21`, pinned to unmodified `millenaire-9.1.1.jar`).
 
 This guide is the fast onboarding map for contributors. Read this file first to find where any feature lives, understand the five engineering invariants that keep large worlds lag-free and crash-safe, and run the verification suite. For deep state-machine and durability details, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -15,7 +15,7 @@ flowchart TB
   subgraph Client["Client & Network Layer"]
     Screen["KingdomScreen + KingdomCoreTabs + KingdomRoyalTabs"]
     Atlas["HistoryScreen + PoliticalAtlasScreen"]
-    Net["KingdomNetwork (Protocol 12)"]
+    Net["KingdomNetwork (Protocol 13)"]
   end
 
   subgraph Adapters["Server Action & View Adapters"]
@@ -74,9 +74,10 @@ flowchart TB
 | | `construction` | `RoyalConstructionService`, `RoyalConstructionStore`, `NormalGrowthBridge`, `VirtualGrowthAccess`. |
 | | `logistics` | `RoyalShipmentService`, `RoyalShipmentStore`, `VirtualShipmentCargo`. |
 | | `util` | `DurableFiles` (cross-platform atomic file replacement and directory fsync). |
-| **UI, Net & Commands** | `gui` | Server-side `KingdomScreens` (builds NBT view snapshots) and `KingdomActions` (executes validated button clicks). |
-| | `client` | Client-only `KingdomScreen`, `KingdomCoreTabs`, `KingdomRoyalTabs`, `HistoryScreen`, `PoliticalAtlasScreen`. |
-| | `network` | `KingdomNetwork` (`VERSION = "12"`), `KingdomActionPayload`, `KingdomViewPayload`, `HistoryPayload`. |
+| **UI, Net & Commands** | `gui` | Server-side `KingdomScreens`, `RoyalFeudalView` (builds NBT view snapshots) and `KingdomActions` (executes validated button clicks). |
+| | `client` | Client-only `KingdomScreen`, `KingdomCoreTabs`, `KingdomRoyalTabs`, `KingdomFeudalTabs`, `HistoryScreen`, `PoliticalAtlasScreen`. |
+| | `network` | `KingdomNetwork` (`VERSION = "13"`), `KingdomActionPayload`, `KingdomViewPayload`, `HistoryPayload`. |
+| | `feudal` | `FeudalConfig`, `FeudalSavedData`, `AuthorityService`, `LoyaltyService`, `FiefService`, `SecessionService`, `VassalService`, `FeudalDiplomacyService`. |
 | | `command` | `/kingdom` player commands and `/kingdoms` operator/diagnostic commands. |
 | | `localization` | `PublicText`, `LocalizedResources` (26 Millénaire locales + localized numeral formatting). |
 | **Mixins** | `mixin` | `SiteHunterMixin`, `VillageSpawnQueueMixin` (natural capital hooks), `BuildTaskCreditMixin` (virtual credit speed-up). |
@@ -97,6 +98,7 @@ When fixing a bug or adding a feature, start at the exact class below:
 | **Caravans, Armies & Banditry** | `march/MarchService.java` (routing, background steps, ambushes), `march/MarchRuntime.java` (88/96m entity materialization) | `march/MarchCombatHandler.java` (live roadside charges, player retaliation, damage/death/loot cancellation, reputation penalties) |
 | **Virtual Economy (Unloaded)** | `virtualeconomy/VirtualEconomyService.java` (daily production, upkeep, virtual chest drain), `virtualeconomy/VirtualEconomyRuntime.java` | `virtualeconomy/VirtualConstructionCredit.java` (unloaded project reservation, credit progress, loaded `PendingProject` hand-off & boosts) |
 | **Taxes, Treasury & Pricing** | `politics/IncomeService.java`, `economy/RoyalPrices.java` | `economy/RoyalPaymentService.java`, `economy/RoyalEconomicReservations.java`, `treasury/TreasuryMaintenanceService.java` |
+| **Feudalism & Diplomacy** | `feudal/FeudalDiplomacyService.java`, `feudal/VassalService.java`, `feudal/FiefService.java`, `feudal/SecessionService.java` | `feudal/AuthorityService.java`, `feudal/LoyaltyService.java`, `gui/RoyalFeudalView.java`, `client/KingdomFeudalTabs.java` |
 | **Diplomacy, Wars & Raids** | `politics/KingdomDay.java`, `politics/DiplomacyService.java`, `politics/AutonomyService.java` | `military/RaidOrderService.java`, `military/ConquestService.java`, `military/StrategicBattleService.java` |
 
 ---
@@ -112,7 +114,7 @@ Every pull request must preserve these five invariants (several are automaticall
 3. **Cross-Platform Durable File I/O (`DurableFiles`):**
    Direct calls to `Files.move(...)` or `FileChannel.open(dir, READ)` are **forbidden** by `check-project.py` (they throw `AccessDeniedException` on Windows directories). Always use `DurableFiles.move(tmp, target)` and `DurableFiles.syncDirectory(dir)` when writing custom journals or stores.
 4. **Backward-Compatible Persistence:**
-   World saves (`KingdomSavedData`, `RoadSavedData`, `MarchSavedData`, `VirtualEconomySavedData`) must remain readable across minor updates. When adding a field to NBT or codecs, provide a safe default when reading older saves, and never change `KingdomNetwork.VERSION` (`"12"`) unless intentionally breaking wire compatibility.
+   World saves (`KingdomSavedData`, `RoadSavedData`, `MarchSavedData`, `VirtualEconomySavedData`, `FeudalSavedData`) must remain readable across minor updates. When adding a field to NBT or codecs, provide a safe default when reading older saves, and never change `KingdomNetwork.VERSION` (`"13"`) unless intentionally breaking wire compatibility.
 5. **Unmodified Millénaire Dependency:**
    Never modify or repack classes from `millenaire-9.1.1.jar`. All hooks live in `com.millenairekingdoms.mixin` (`SiteHunterMixin`, `VillageSpawnQueueMixin`, `BuildTaskCreditMixin`) or use Millénaire's public classes.
 

@@ -323,6 +323,12 @@ final class KingdomCoreTabs {
                         b -> screen.send(KingdomActionPayload.of("PEACE")),
                         rights.contains("decideOk") && (attacking || !war.getBoolean("peaceOffered")),
                         denied(screen, rights, "decide"));
+                if (screen.view.getCompound("feudal").getBoolean("enabled")) {
+                    screen.button(x + 154, y, 120, t("open_peace_table"), b -> {
+                        screen.feudalSection = 2;
+                        screen.navigate(Tab.FEUDAL);
+                    }, true, null);
+                }
             }
             return;
         }
@@ -383,6 +389,14 @@ final class KingdomCoreTabs {
                     row.append(" · ").append(t("truce_until", k.getLong("truce")));
                 else if (k.getBoolean("atWar"))
                     row.append(" · ").append(t("state_elsewhere"));
+                if (k.getBoolean("ourSuzerain"))
+                    row.append(" · ").append(t("state_suzerain"));
+                else if (k.getBoolean("ourVassal"))
+                    row.append(" · ").append(t("state_vassal"));
+                else if (k.contains("pactUntil"))
+                    row.append(" · ").append(t("state_pact", k.getLong("pactUntil")));
+                if (k.getBoolean("hasClaim"))
+                    row.append(" · ").append(t("state_claim"));
             }
             int color = self                                               ? MUTED
                     : k.contains("war")                                    ? BAD
@@ -407,6 +421,14 @@ final class KingdomCoreTabs {
             }
         }
         if (ruler) {
+            var feudalInbox = screen.view.getCompound("feudal").getList("proposals", Tag.TAG_COMPOUND);
+            if (!feudalInbox.isEmpty()) {
+                screen.button(rx, ry, rw, t("open_feudal_diplomacy", feudalInbox.size()), b -> {
+                    screen.feudalSection = 1;
+                    screen.navigate(Tab.FEUDAL);
+                }, true, null);
+                ry += 18;
+            }
             screen.text(rx, ry, t("applications"), TITLE, rw);
             ry += 11;
             RowList requests = screen.list(rx, ry, rw, 44);
@@ -491,6 +513,13 @@ final class KingdomCoreTabs {
         CompoundTag rights = screen.view.getCompound("rights");
         int x = screen.x0(), y = screen.y0(), w = screen.contentWidth(), half = w / 2;
         y = screen.line(x, y, t("total_income", coins(k.getLong("income"))), w);
+        CompoundTag feudalEcon = screen.view.getCompound("feudal");
+        if (feudalEcon.getLong("tributeWithheld") > 0L || feudalEcon.getLong("obligationWithheld") > 0L) {
+            y = screen.line(x, y, t("feudal_income_deductions",
+                    coins(feudalEcon.getLong("grossIncome")),
+                    coins(feudalEcon.getLong("tributeWithheld")),
+                    coins(feudalEcon.getLong("obligationWithheld"))), w, MUTED);
+        }
         if (!k.contains("coins"))
             y = screen.line(x, y, t("storage_hidden"), w, MUTED);
         else if (!k.getBoolean("storageLoaded"))
@@ -550,15 +579,16 @@ final class KingdomCoreTabs {
         CompoundTag rights = screen.view.getCompound("rights");
         int x = screen.x0(), y = screen.y0(), w = screen.contentWidth();
         int half = (w - 4) / 2;
-        int third = (w - 8) / 3;
         boolean rulerHere = screen.view.getBoolean("isRuler");
-        screen.button(x, y, third, t("tab.construction"),
+        screen.button(x, y, half, t("tab.construction"),
                 b -> screen.navigate(Tab.CONSTRUCTION), rulerHere, t("construction.reason.RULER_ONLY"));
-        screen.button(x + third + 4, y, third, t("tab.shipments"),
+        screen.button(x + half + 4, y, w - half - 4, t("tab.shipments"),
                 b -> screen.navigate(Tab.SHIPMENTS), rulerHere, t("shipment.reason.RULER_ONLY"));
-        screen.button(x + 2 * (third + 4), y, w - 2 * (third + 4), t("tab.roads"),
+        screen.button(x, y + 18, half, t("tab.roads"),
                 b -> screen.navigate(Tab.ROADS), rulerHere, t("roads.reason.RULER_ONLY"));
-        var information = screen.list(x, y + 21, w, screen.bottom() - 24 - (y + 21));
+        screen.button(x + half + 4, y + 18, w - half - 4, t("tab.feudal"),
+                b -> screen.navigate(Tab.FEUDAL), true, null);
+        var information = screen.list(x, y + 39, w, screen.bottom() - 24 - (y + 39));
         String ruler = k.getString("ruler");
         information.addWrapped(screen.font(), ruler.isEmpty() ? t("ruler_none") : t("ruler", ruler), TEXT);
         information.addWrapped(screen.font(), t("reputation", k.getString("capital"), rights.getInt("reputation")), TITLE);

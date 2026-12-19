@@ -103,6 +103,7 @@ public final class KingdomScreens {
         view.put("construction", RoyalConstructionView.build(player, focus.id()));
         view.put("shipments", RoyalShipmentView.build(player, focus.id()));
         view.put("roads", RoyalRoadView.build(player, focus.id()));
+        view.put("feudal", RoyalFeudalView.build(player, focus.id()));
         if (isRuler) {
             var economy = com.millenairekingdoms.economy.RoyalEconomyConfig.current();
             view.putInt("expeditionOffset", economy.expeditionDistanceOffset());
@@ -123,6 +124,10 @@ public final class KingdomScreens {
 
     private static ListTag kingdoms(ServerLevel level, KingdomSavedData data, Kingdom focus) {
         ListTag list = new ListTag();
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        com.millenairekingdoms.feudal.FeudalSavedData feudal =
+                feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        long day = Math.max(0L, data.day());
         data.kingdoms().stream().filter(k -> !k.fallen()).sorted(Comparator.comparing(Kingdom::name)).forEach(k -> {
             CompoundTag e = new CompoundTag();
             e.putUUID("id", k.id());
@@ -145,6 +150,22 @@ public final class KingdomScreens {
                     e.putLong("truce", truce);
                 if (data.activeWar(k.id()) != null)
                     e.putBoolean("atWar", true);
+                if (feudal != null) {
+                    var focusContract = com.millenairekingdoms.feudal.VassalService.activeContract(
+                            data, feudal, focus.id());
+                    if (focusContract != null && k.id().equals(focusContract.suzerainKingdomId()))
+                        e.putBoolean("ourSuzerain", true);
+                    var otherContract = com.millenairekingdoms.feudal.VassalService.activeContract(
+                            data, feudal, k.id());
+                    if (otherContract != null && focus.id().equals(otherContract.suzerainKingdomId()))
+                        e.putBoolean("ourVassal", true);
+                    var pact = feudal.activePact(focus.id(), k.id(), day);
+                    if (pact != null)
+                        e.putLong("pactUntil", pact.expiresDay());
+                    if (com.millenairekingdoms.feudal.SecessionService.hasActiveClaim(
+                            feudal, focus.id(), k.id(), day))
+                        e.putBoolean("hasClaim", true);
+                }
             }
             list.add(e);
         });
@@ -227,6 +248,10 @@ public final class KingdomScreens {
         e.putBoolean("capitalOpen", data.capitalOpen(war));
         e.putInt("capitalWins", data.capitalWins(war));
         e.putInt("conquered", data.conquered(war.id()));
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            e.putBoolean("independenceWar",
+                    com.millenairekingdoms.feudal.FeudalSavedData.get(level).isIndependenceWar(war.id()));
+        }
         return e;
     }
 

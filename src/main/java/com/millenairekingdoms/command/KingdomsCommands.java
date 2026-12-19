@@ -48,6 +48,39 @@ public final class KingdomsCommands {
                                                 "millenairekingdoms.gui.roads.status." + active.status().name())));
                             }
                         })))))
+                .then(Commands.literal("feudal")
+                        .then(Commands.literal("status").then(kingdomArgument().executes(c -> guarded(c, () -> {
+                            var level = c.getSource().getLevel();
+                            var data = data(c);
+                            UUID kId = PoliticalArguments.kingdom(c, "kingdom");
+                            var k = data.kingdom(kId);
+                            if (k == null)
+                                throw new IllegalArgumentException("Unknown kingdom.");
+                            var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                            long day = Math.max(0L, data.day());
+                            var fiefs = feudal.fiefsForKingdom(kId);
+                            var vassals = feudal.vassalsOf(kId);
+                            var pacts = feudal.activePactsOf(kId, day);
+                            var claims = feudal.activeClaimsOf(kId, day);
+                            var proposals = feudal.activeProposalsForRecipient(kId, day);
+                            reply(c, Component.translatable("millenairekingdoms.commands.feudal.op_header",
+                                    k.name(), day, fiefs.size(), vassals.size(), pacts.size(),
+                                    claims.size(), proposals.size()));
+                            for (var f : fiefs) {
+                                reply(c, "  fief " + f.name() + " | seat=" + f.seatVillageId()
+                                        + " | attached=" + f.attachedVillages().size()
+                                        + " | localOwed=" + feudal.localOwed(f.seatVillageId()));
+                            }
+                            for (var vc : vassals) {
+                                reply(c, "  vassal " + vc.vassalKingdomId()
+                                        + " | tribute=" + vc.tributePercent() + "%");
+                            }
+                            for (var dp : pacts) {
+                                UUID ally = dp.kingdoms().low().equals(kId)
+                                        ? dp.kingdoms().high() : dp.kingdoms().low();
+                                reply(c, "  pact " + ally + " | expiresDay=" + dp.expiresDay());
+                            }
+                        })))))
                 .then(Commands.literal("war")
                         .then(Commands.literal("declare").then(kingdomArgument("attackerKingdom")
                                 .then(kingdomArgument("defenderKingdom").executes(c -> guarded(c, () -> {

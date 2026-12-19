@@ -253,4 +253,166 @@ public final class GuiGameTests {
             remove(h, capA, capB, playerVillage);
         }
     }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void feudalSnapshotAndActionsEnforceServerAuthorityAcrossFiefsReliefPactsAndPeaceTable(
+            GameTestHelper h) throws Exception {
+        h.assertTrue("13".equals(com.millenairekingdoms.network.KingdomNetwork.VERSION),
+                "Phase 5 must bump KingdomNetwork.VERSION to 13");
+        var r = realm(h, "FeudalA Cap");
+        var seat = AutonomySupport.village(h, 5, 5, "FeudalA Seat");
+        var near = AutonomySupport.village(h, 1, 5, "FeudalA Near");
+        var capB = AutonomySupport.village(h, 9, 1, "FeudalB Cap");
+        var cededB = AutonomySupport.village(h, 9, 5, "FeudalB Ceded");
+        boolean oldFeudal = com.millenairekingdoms.feudal.FeudalConfig.ENABLED.get();
+        KingdomSavedData.Kingdom kB = null;
+        try {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(true);
+            var level = h.getLevel();
+            var d = KingdomSavedData.get(level);
+            var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            var kA = r.kingdom();
+            d.attach(kA.id(), id(seat));
+            d.attach(kA.id(), id(near));
+            kB = AutonomySupport.kingdom(d, capB);
+            d.attach(kB.id(), id(cededB));
+
+            var rulerB = Stage5Support.player(h, "FeudalRulerB", capB);
+            Stage5Support.reputation(h, capB, rulerB.getUUID(),
+                    com.millenairekingdoms.politics.PoliticsService.CLAIM_REPUTATION);
+            d.claimRule(kB.id(), rulerB.getUUID(), "FeudalRulerB", level.getGameTime());
+
+            var guest = Stage5Support.player(h, "FeudalGuest", r.capital());
+            Stage5Support.reputation(h, r.capital(), guest.getUUID(),
+                    com.millenairekingdoms.politics.PoliticsService.CLAIM_REPUTATION);
+
+            // Snapshot visibility & privacy
+            var rulerView = KingdomScreens.build(r.ruler()).getCompound("feudal");
+            var guestView = KingdomScreens.build(guest).getCompound("feudal");
+            h.assertTrue(rulerView.getBoolean("enabled") && rulerView.getBoolean("canDecide")
+                            && rulerView.getList("villages", Tag.TAG_COMPOUND).size() == 3
+                            && rulerView.contains("proposals", Tag.TAG_LIST),
+                    "Ruler feudal snapshot must include village loyalty and diplomatic inbox");
+            h.assertTrue(!guestView.getBoolean("canDecide") && !guestView.contains("proposals"),
+                    "Non-ruler feudal snapshot must hide private inbox and disallow decisions");
+
+            // Forged requests from non-ruler must change nothing
+            for (var forged : new KingdomActionPayload[] {
+                    KingdomActionPayload.of("FEUDAL_TAX_RELIEF", id(seat)),
+                    KingdomActionPayload.of("FEUDAL_FIEF_CREATE", id(seat)),
+                    KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", kB.id())}) {
+                KingdomActions.handle(guest, forged);
+                guestTick(guest);
+            }
+            h.assertTrue(feudal.fiefsForKingdom(kA.id()).isEmpty()
+                            && feudal.activeProposalsForRecipient(kB.id(), Math.max(0L, d.day())).isEmpty()
+                            && feudal.activePactsOf(kA.id(), Math.max(0L, d.day())).isEmpty(),
+                    "Forged feudal actions from a non-ruler must change nothing");
+
+            // Tax relief
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_TAX_RELIEF", id(seat)));
+            h.assertTrue(feudal.villageState(id(seat)) != null
+                            && feudal.villageState(id(seat)).isTaxReliefActive(Math.max(0L, d.day())),
+                    "Ruler FEUDAL_TAX_RELIEF must activate tax relief");
+
+            // Fief create -> attach -> detach -> revoke
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), new KingdomActionPayload("FEUDAL_FIEF_CREATE",
+                    Optional.of(id(seat)), Optional.empty(), 0L, "MarchAlpha"));
+            var fiefs = feudal.fiefsForKingdom(kA.id());
+            h.assertTrue(fiefs.size() == 1 && "MarchAlpha".equals(fiefs.getFirst().name()),
+                    "Ruler FEUDAL_FIEF_CREATE must establish regional fief");
+            UUID fiefId = fiefs.getFirst().id();
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_FIEF_ATTACH", fiefId, id(near)));
+            h.assertTrue(feudal.fief(fiefId).attachedVillages().contains(id(near)),
+                    "FEUDAL_FIEF_ATTACH must link nearby village");
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_FIEF_DETACH", fiefId, id(near)));
+            h.assertTrue(!feudal.fief(fiefId).attachedVillages().contains(id(near)),
+                    "FEUDAL_FIEF_DETACH must remove village from fief");
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_FIEF_REVOKE", fiefId));
+            h.assertTrue(feudal.fief(fiefId) == null, "FEUDAL_FIEF_REVOKE must remove the fief");
+
+            // Defensive pact propose -> accept -> break
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", kB.id()));
+            var inbox = feudal.activeProposalsForRecipient(kB.id(), Math.max(0L, d.day()));
+            h.assertTrue(inbox.size() == 1, "Proposal must arrive in target ruler's inbox");
+            var viewB = KingdomScreens.build(rulerB).getCompound("feudal");
+            h.assertTrue(viewB.getList("proposals", Tag.TAG_COMPOUND).size() == 1,
+                    "Target ruler snapshot must expose pending proposal");
+            guestTick(rulerB);
+            KingdomActions.handle(rulerB, KingdomActionPayload.of("FEUDAL_PROPOSAL_ACCEPT", inbox.getFirst().id()));
+            h.assertTrue(feudal.activePact(kA.id(), kB.id(), Math.max(0L, d.day())) != null,
+                    "Accepting proposal must establish active defensive pact");
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_PACT_BREAK", kB.id()));
+            h.assertTrue(feudal.activePact(kA.id(), kB.id(), Math.max(0L, d.day())) == null,
+                    "Breaking pact must remove defensive pact");
+
+            // Peace table CEDE_TERRITORY propose -> accept
+            var war = d.declareWar(kA.id(), kB.id(), level.getGameTime());
+            var warView = KingdomScreens.build(r.ruler()).getCompound("feudal");
+            h.assertTrue(warView.contains("peaceTable", Tag.TAG_COMPOUND),
+                    "Active war must expose peaceTable in feudal snapshot");
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), new KingdomActionPayload("FEUDAL_PEACE_PROPOSE",
+                    Optional.of(kA.id()), Optional.of(id(cededB)), 0L, "CEDE_TERRITORY"));
+            h.assertTrue(feudal.peaceProposal(war.id()) != null,
+                    "FEUDAL_PEACE_PROPOSE must record pending treaty proposal");
+            guestTick(rulerB);
+            KingdomActions.handle(rulerB, KingdomActionPayload.of("FEUDAL_PEACE_ACCEPT"));
+            h.assertTrue(d.activeWar(kA.id()) == null && kA.id().equals(d.owner(id(cededB))),
+                    "FEUDAL_PEACE_ACCEPT must end war and transfer ceded village atomically");
+
+            KingdomScreens.forget(r.ruler().getUUID());
+            KingdomScreens.forget(rulerB.getUUID());
+            KingdomScreens.forget(guest.getUUID());
+            h.succeed();
+        } finally {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(oldFeudal);
+            remove(h, r.capital(), seat, near, capB, cededB);
+            KingdomSavedData.get(h.getLevel()).clearRuler(r.kingdom().id());
+            if (kB != null)
+                KingdomSavedData.get(h.getLevel()).clearRuler(kB.id());
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void feudalPlayerAndOperatorCommandsEnforcePermissions(GameTestHelper h) throws Exception {
+        var r = realm(h, "CmdFeudal Cap");
+        var seat = AutonomySupport.village(h, 5, 5, "CmdFeudal Seat");
+        boolean oldFeudal = com.millenairekingdoms.feudal.FeudalConfig.ENABLED.get();
+        try {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(true);
+            var level = h.getLevel();
+            var d = KingdomSavedData.get(level);
+            var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            d.attach(r.kingdom().id(), id(seat));
+
+            h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal status") == 1,
+                    "Ruler can run /kingdom feudal status");
+            h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal relief " + id(seat)) == 1
+                            && feudal.villageState(id(seat)).isTaxReliefActive(Math.max(0L, d.day())),
+                    "Ruler can grant tax relief via /kingdom feudal relief");
+            h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal fief create " + id(seat) + " CmdMarch") == 1
+                            && feudal.fiefsForKingdom(r.kingdom().id()).size() == 1,
+                    "Ruler can create fief via /kingdom feudal fief create");
+
+            h.assertTrue(Stage5Support.run(r.ruler(), "kingdoms feudal status " + r.kingdom().id()) == -1,
+                    "Non-OP player cannot execute /kingdoms feudal status");
+            var op = level.getServer().createCommandSourceStack().withLevel(level).withPermission(2);
+            h.assertTrue(level.getServer().getCommands().getDispatcher()
+                            .execute("kingdoms feudal status " + r.kingdom().id(), op) == 1,
+                    "OP level 2 can execute /kingdoms feudal status");
+            h.succeed();
+        } finally {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(oldFeudal);
+            remove(h, r.capital(), seat);
+            KingdomSavedData.get(h.getLevel()).clearRuler(r.kingdom().id());
+        }
+    }
 }

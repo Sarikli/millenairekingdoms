@@ -31,7 +31,7 @@ public final class KingdomScreen extends Screen {
     // Millénaire's parchment palette (PanelRenderHelper).
     static final int TITLE = 0xFF2A1A00, TEXT = 0xFF333333, MUTED = 0xFF6E5B3E, GOOD = 0xFF2B6A1E, BAD = 0xFF8A1C1C,
                      LINE = 0xFFAA8866;
-    enum Tab { KINGDOM, MILITARY, DIPLOMACY, ECONOMY, RULERSHIP, CONSTRUCTION, SHIPMENTS, ROADS }
+    enum Tab { KINGDOM, MILITARY, DIPLOMACY, ECONOMY, RULERSHIP, CONSTRUCTION, SHIPMENTS, ROADS, FEUDAL }
     private static final List<Tab> MAIN_TABS =
             List.of(Tab.KINGDOM, Tab.MILITARY, Tab.DIPLOMACY, Tab.ECONOMY, Tab.RULERSHIP);
     private static Tab lastTab = Tab.KINGDOM;
@@ -48,11 +48,20 @@ public final class KingdomScreen extends Screen {
     boolean confirmShipmentCancel;
     UUID selectedRoadA, selectedRoadB;
     boolean confirmRoadCancel;
+    int feudalSection = 0;
+    UUID selectedFeudalVillage, selectedFief, selectedAttachCandidate, selectedAttachedMember;
+    UUID selectedRelationTarget, selectedProposal, selectedCededVillage;
+    String selectedRelationKind = "";
+    boolean confirmFiefRevoke, confirmVassalRelease, confirmPactBreak;
+    int peaceTermIndex = 0;
+    boolean peaceWeBenefit = true;
+    String peaceAmount = "";
     private int left, top, panelWidth, panelHeight;
     private final List<Text> texts = new ArrayList<>();
     private final List<RowList> lists = new ArrayList<>();
     EditBox amountBox, nameBox;
     EditBox shipmentQuantityBox;
+    EditBox peaceAmountBox;
     /** Scroll positions survive the rebuild after each click or snapshot. */
     private final java.util.Map<String, Integer> scrolls = new java.util.HashMap<>();
     private Tab listTab = tab;
@@ -83,6 +92,8 @@ public final class KingdomScreen extends Screen {
             kingdomName = nameBox.getValue();
         if (shipmentQuantityBox != null)
             shipmentQuantity = shipmentQuantityBox.getValue();
+        if (peaceAmountBox != null)
+            peaceAmount = peaceAmountBox.getValue();
         var oldShipping = view.getCompound("shipments");
         var newShipping = next.getCompound("shipments");
         if (oldShipping.getInt("quantity") != newShipping.getInt("quantity"))
@@ -121,6 +132,7 @@ public final class KingdomScreen extends Screen {
         amountBox = null;
         nameBox = null;
         shipmentQuantityBox = null;
+        peaceAmountBox = null;
         panelWidth = Math.min(420, width - 16);
         panelHeight = Math.min(250, height - 16);
         left = (width - panelWidth) / 2;
@@ -161,6 +173,7 @@ public final class KingdomScreen extends Screen {
             case CONSTRUCTION -> KingdomRoyalTabs.constructionTab(this);
             case SHIPMENTS -> KingdomRoyalTabs.shipmentTab(this);
             case ROADS -> KingdomRoyalTabs.roadsTab(this);
+            case FEUDAL -> KingdomFeudalTabs.feudalTab(this);
         }
     }
 
@@ -177,7 +190,7 @@ public final class KingdomScreen extends Screen {
         return top + panelHeight - 28;
     }
     private static boolean isRoyalPage(Tab page) {
-        return page == Tab.CONSTRUCTION || page == Tab.SHIPMENTS || page == Tab.ROADS;
+        return page == Tab.CONSTRUCTION || page == Tab.SHIPMENTS || page == Tab.ROADS || page == Tab.FEUDAL;
     }
     void navigate(Tab page) {
         tab = page;
@@ -186,6 +199,9 @@ public final class KingdomScreen extends Screen {
         confirmConstructionCancel = false;
         confirmShipmentCancel = false;
         confirmRoadCancel = false;
+        confirmFiefRevoke = false;
+        confirmVassalRelease = false;
+        confirmPactBreak = false;
         rebuildWidgets();
     }
     @Override
