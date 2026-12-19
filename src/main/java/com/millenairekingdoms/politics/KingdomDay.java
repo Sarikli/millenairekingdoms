@@ -85,6 +85,12 @@ public final class KingdomDay {
             LOGGER.error("[Kingdoms] Daily vassal tribute processing of day {} failed; pending balances stay owed.",
                     day, e);
         }
+        try {
+            com.millenairekingdoms.feudal.FeudalDiplomacyService.runDay(level, data, day);
+        } catch (RuntimeException e) {
+            LOGGER.error("[Kingdoms] Daily feudal diplomacy processing of day {} failed; pending balances stay owed.",
+                    day, e);
+        }
         int released = data.releaseUnruledJoinRequests();
         if (released > 0)
             LOGGER.info("[Kingdoms] Withdrew {} unresolved applications to kingdoms now governed by NPCs.", released);

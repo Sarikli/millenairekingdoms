@@ -225,12 +225,26 @@ public final class PoliticsService {
         var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
         var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
         boolean independenceWar = feudal != null && feudal.isIndependenceWar(war.id());
+        if (feudal != null) {
+            var pendingTerms = feudal.peaceProposal(war.id());
+            if (pendingTerms != null && !pendingTerms.proposerKingdomId().equals(kingdom.id())) {
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.acceptPeaceTerms(
+                        level, data, feudal, kingdom.id(), war.id(), feudalCfg);
+                notifyRuler(level, pendingTerms.proposerKingdomId(),
+                        com.millenairekingdoms.localization.PublicText
+                                .of("%s%s made peace with your kingdom.", TAG, kingdom.name())
+                                .withStyle(ChatFormatting.GREEN));
+                return PeaceResult.MADE;
+            }
+        }
         int truceDays = independenceWar
                 ? Math.max(KingdomSavedData.defaultTruceDays.getAsInt(), feudalCfg.independenceTruceDays())
                 : KingdomSavedData.defaultTruceDays.getAsInt();
         if (attacker.id().equals(kingdom.id())) {
             data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON, truceDays);
             DiplomacyService.treaty(level, data, war);
+            if (feudal != null)
+                feudal.removePeaceProposal(war.id());
             if (independenceWar)
                 com.millenairekingdoms.feudal.VassalService.onWarPeace(level, data, feudal, war, feudalCfg);
             notifyRuler(level, defender.id(),
@@ -246,6 +260,8 @@ public final class PoliticsService {
                     attacker.name(), relation, HOSTILE_RELATION);
             data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON, truceDays);
             DiplomacyService.treaty(level, data, war);
+            if (feudal != null)
+                feudal.removePeaceProposal(war.id());
             if (independenceWar)
                 com.millenairekingdoms.feudal.VassalService.onWarPeace(level, data, feudal, war, feudalCfg);
             return PeaceResult.MADE;

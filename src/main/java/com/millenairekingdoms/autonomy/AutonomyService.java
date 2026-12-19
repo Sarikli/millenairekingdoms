@@ -54,6 +54,11 @@ public final class AutonomyService {
         int wars = wars(level, data, day, random, s);
         int[] joins = s.joining() ? joins(level, data, random) : new int[2];
         int orders = s.campaigns() ? campaigns(level, data, day, random, s) : 0;
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            com.millenairekingdoms.feudal.FeudalDiplomacyService.evaluateNpcAutonomy(
+                    level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level), day, random, s,
+                    com.millenairekingdoms.feudal.FeudalConfig.current());
+        }
         var report = new Report(joins[0], joins[1], wars, peace[0], peace[1], orders);
         LOGGER.info(
                 "[Kingdoms] Political evaluation day {}: {} joined, {} applied, {} wars declared, {} peaces, {} peace offers, {} raid orders.",
@@ -129,6 +134,16 @@ public final class AutonomyService {
             boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
             var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
             var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
+            if (feudalOn) {
+                var rich = com.millenairekingdoms.feudal.FeudalDiplomacyService.tryNpcRichPeace(
+                        level, data, feudal, war, day, s, feudalCfg);
+                if (rich != null) {
+                    if (rich.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED)
+                        return PeaceDecision.MADE;
+                    if (rich.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.PROPOSED)
+                        return PeaceDecision.OFFERED;
+                }
+            }
             boolean independenceWar = feudal != null && feudal.isIndependenceWar(war.id());
             int truceDays = independenceWar ? Math.max(s.truceDays(), feudalCfg.independenceTruceDays()) : s.truceDays();
             try {
@@ -194,6 +209,9 @@ public final class AutonomyService {
                     continue;
             }
             Kingdom effectiveDefender = t;
+            if (feudal != null && com.millenairekingdoms.feudal.FeudalDiplomacyService.hasActivePact(
+                    feudal, k.id(), t.id(), day))
+                continue;
             if (myVassal == null && feudal != null) {
                 var tv = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, t.id());
                 if (tv != null) {
@@ -207,6 +225,14 @@ public final class AutonomyService {
                         Kingdom suz = data.kingdom(tv.suzerainKingdomId());
                         if (suz != null && suz.active() && !suz.fallen())
                             effectiveDefender = suz;
+                    }
+                } else {
+                    UUID vanguard = com.millenairekingdoms.feudal.FeudalDiplomacyService.strongestPactVanguard(
+                            level, data, feudal, k.id(), t.id(), day, Math.max(0L, Military.defence(level, data, t.id())));
+                    if (vanguard != null) {
+                        Kingdom vanRealm = data.kingdom(vanguard);
+                        if (vanRealm != null && vanRealm.active() && !vanRealm.fallen())
+                            effectiveDefender = vanRealm;
                     }
                 }
             }
@@ -262,8 +288,12 @@ public final class AutonomyService {
      * certain.
      */
     public static double declareChance(ServerLevel level, KingdomSavedData data, Kingdom k, Kingdom t, Settings s) {
-        double ratio =
-                (double) Military.strength(level, data, k.id()) / Math.max(1, Military.defence(level, data, t.id()));
+        long defence = com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+                ? com.millenairekingdoms.feudal.FeudalDiplomacyService.combinedAllianceDefence(
+                        level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level), t.id(),
+                        Math.max(0L, data.day()))
+                : Military.defence(level, data, t.id());
+        double ratio = (double) Military.strength(level, data, k.id()) / Math.max(1L, defence);
         double existing = s.frequency().declare * Math.max(0.5, Math.min(1.5, 0.5 + 0.5 * ratio));
         return RoyalInvestmentPolicy.aggression(existing,
                 com.millenairekingdoms.personality.KingdomPersonality.forCapital(level, k).category(),

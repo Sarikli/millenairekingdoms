@@ -8,11 +8,18 @@ import com.millenairekingdoms.feudal.FeudalConfig;
 import com.millenairekingdoms.feudal.FeudalSavedData;
 import com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim;
 import com.millenairekingdoms.feudal.FeudalSavedData.DefensivePact;
+import com.millenairekingdoms.feudal.FeudalDiplomacyService;
+import com.millenairekingdoms.feudal.FeudalSavedData.DiplomaticProposal;
 import com.millenairekingdoms.feudal.FeudalSavedData.Fief;
+import com.millenairekingdoms.feudal.FeudalSavedData.PeaceProposal;
+import com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind;
+import com.millenairekingdoms.feudal.FeudalSavedData.ProposalKind;
+import com.millenairekingdoms.feudal.FeudalSavedData.ReparationObligation;
 import com.millenairekingdoms.feudal.FeudalSavedData.TributeShipment;
 import com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus;
 import com.millenairekingdoms.feudal.FeudalSavedData.VassalContract;
 import com.millenairekingdoms.feudal.FeudalSavedData.VillageLoyaltyState;
+import net.minecraft.util.RandomSource;
 import com.millenairekingdoms.feudal.FiefService;
 import com.millenairekingdoms.feudal.LoyaltyService;
 import com.millenairekingdoms.feudal.SecessionService;
@@ -34,6 +41,7 @@ import com.millenairekingdoms.history.HistoryHooks;
 import com.millenairekingdoms.history.HistoryStore;
 import com.millenairekingdoms.kingdom.KingdomSavedData;
 import com.millenairekingdoms.kingdom.KingdomSavedData.Pair;
+import com.millenairekingdoms.kingdom.KingdomSavedData.War;
 import com.millenairekingdoms.network.ChronicleRequestPayload;
 import com.millenairekingdoms.politics.KingdomDay;
 import com.millenairekingdoms.politics.PoliticsService;
@@ -393,6 +401,7 @@ public final class FeudalGameTests {
             CompoundTag saved = HistoryFiles.read(marker);
             UUID kId = saved.getUUID("kingdom");
             UUID suzerainId = saved.getUUID("suzerain");
+            UUID allyId = saved.getUUID("ally");
             UUID seatId = saved.getUUID("seat");
             UUID memId = saved.getUUID("member");
             UUID fiefId = saved.getUUID("fiefId");
@@ -401,6 +410,8 @@ public final class FeudalGameTests {
             long savedLocalOwed = saved.getLong("localOwed");
             long savedTributeAmount = saved.getLong("tributeAmount");
             UUID savedTributeId = saved.hasUUID("tributeId") ? saved.getUUID("tributeId") : null;
+            UUID savedProposalId = saved.hasUUID("proposalId") ? saved.getUUID("proposalId") : null;
+            long savedRepRemaining = saved.getLong("repRemaining");
 
             VillageLoyaltyState restoredState = feudal.villageState(memId);
             h.assertTrue(restoredState != null && restoredState.loyalty() == savedLoyalty
@@ -428,9 +439,20 @@ public final class FeudalGameTests {
             h.assertTrue(restoredClaim != null && "SECESSION".equals(restoredClaim.reason())
                             && restoredClaim.expiresDay() == savedDay + 45L,
                     "CrownClaim must reload identically");
-            DefensivePact restoredPact = feudal.pact(kId, suzerainId);
+            DefensivePact restoredPact = feudal.pact(suzerainId, allyId);
             h.assertTrue(restoredPact != null && restoredPact.expiresDay() == savedDay + 30L,
                     "DefensivePact must reload identically");
+            h.assertTrue(feudal.lastDiplomacyDay() == savedDay && savedProposalId != null,
+                    "lastDiplomacyDay and diplomatic proposal id must reload identically");
+            DiplomaticProposal restoredProposal = feudal.proposal(savedProposalId);
+            h.assertTrue(restoredProposal != null && restoredProposal.kind() == ProposalKind.DEFENSIVE_PACT
+                            && restoredProposal.proposerKingdomId().equals(kId)
+                            && restoredProposal.recipientKingdomId().equals(suzerainId),
+                    "DiplomaticProposal must reload identically from millenairekingdoms_feudal.dat");
+            ReparationObligation restoredRep = feudal.reparation(kId);
+            h.assertTrue(restoredRep != null && restoredRep.remainingDeniers() == savedRepRemaining
+                            && restoredRep.beneficiaryKingdomId().equals(suzerainId),
+                    "ReparationObligation must reload identically from millenairekingdoms_feudal.dat");
             h.assertTrue(feudal.lastProcessedDay() == savedDay
                             && !LoyaltyService.stepDay(level, data, savedDay, cfg),
                     "Re-running stepDay on the already persisted day must be idempotent");
@@ -443,6 +465,7 @@ public final class FeudalGameTests {
         Village seat = village(level, "millenaire:byzantines", "Persist Seat", base.offset(120, 0, 0), 3, false);
         Village mem = village(level, "millenaire:byzantines", "Persist Mem", base.offset(240, 0, 0), 2, false);
         Village suzCap = village(level, "millenaire:norman", "Persist Suzerain", base.offset(700, 0, 0), 4, true);
+        Village allyCap = village(level, "millenaire:norman", "Persist Ally", base.offset(1100, 0, 0), 4, true);
         seedCoin(level, cap);
         seedCoin(level, suzCap);
 
@@ -450,6 +473,7 @@ public final class FeudalGameTests {
         data.attach(k.id(), seat.getId().uuid());
         data.attach(k.id(), mem.getId().uuid());
         var suz = data.create("PersistSuzerain " + UUID.randomUUID(), suzCap.getId().uuid());
+        var ally = data.create("PersistAlly " + UUID.randomUUID(), allyCap.getId().uuid());
 
         long nextDay = Math.max(Math.max(0L, data.day()), Math.max(0L, feudal.lastProcessedDay())) + 1L;
         UUID fiefId = UUID.randomUUID();
@@ -459,20 +483,27 @@ public final class FeudalGameTests {
         feudal.putVillageState(new VillageLoyaltyState(mem.getId().uuid(), k.id(), 62, 5, nextDay + 5L, -1L, fiefId));
         feudal.putVassalContract(new VassalContract(k.id(), suz.id(), 25, nextDay, -1L));
         feudal.putClaim(new CrownClaim(suz.id(), k.id(), cap.getId().uuid(), nextDay, nextDay + 45L, "SECESSION"));
-        feudal.putPact(new DefensivePact(Pair.of(k.id(), suz.id()), nextDay, nextDay + 30L));
+        feudal.putPact(new DefensivePact(Pair.of(suz.id(), ally.id()), nextDay, nextDay + 30L));
+        UUID proposalId = UUID.randomUUID();
+        feudal.putProposal(new DiplomaticProposal(
+                proposalId, ProposalKind.DEFENSIVE_PACT, k.id(), suz.id(), 0, nextDay, nextDay + 5L));
+        feudal.putReparation(new ReparationObligation(k.id(), suz.id(), 100L, nextDay));
 
         h.assertTrue(KingdomDay.run(level, data, nextDay),
                 "KingdomDay.run must execute once and invoke LoyaltyService.stepDay");
         VillageLoyaltyState afterDay = feudal.villageState(mem.getId().uuid());
         long seatLocalOwed = feudal.localOwed(seat.getId().uuid());
         TributeShipment dispatched = feudal.activeTributeForVassal(k.id());
+        ReparationObligation afterRep = feudal.reparation(k.id());
         h.assertTrue(afterDay != null && feudal.lastProcessedDay() == nextDay && seatLocalOwed > 0L
-                        && feudal.lastVassalDay() == nextDay && dispatched != null && dispatched.amountDeniers() > 0L,
-                "Loyalty state, lastProcessedDay, localOwed, lastVassalDay, and tribute shipment must update during KingdomDay.run");
+                        && feudal.lastVassalDay() == nextDay && dispatched != null && dispatched.amountDeniers() > 0L
+                        && feudal.lastDiplomacyDay() == nextDay && afterRep != null && afterRep.remainingDeniers() > 0L,
+                "Loyalty state, localOwed, tribute shipment, lastDiplomacyDay, and reparation must update during KingdomDay.run");
 
         CompoundTag saved = new CompoundTag();
         saved.putUUID("kingdom", k.id());
         saved.putUUID("suzerain", suz.id());
+        saved.putUUID("ally", ally.id());
         saved.putUUID("capital", cap.getId().uuid());
         saved.putUUID("seat", seat.getId().uuid());
         saved.putUUID("member", mem.getId().uuid());
@@ -482,6 +513,8 @@ public final class FeudalGameTests {
         saved.putLong("localOwed", seatLocalOwed);
         saved.putUUID("tributeId", dispatched.id());
         saved.putLong("tributeAmount", dispatched.amountDeniers());
+        saved.putUUID("proposalId", proposalId);
+        saved.putLong("repRemaining", afterRep.remainingDeniers());
         HistoryFiles.write(marker, saved);
 
         feudal.setDirty();
@@ -1111,6 +1144,364 @@ public final class FeudalGameTests {
         }
     }
 
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void defensivePactLifecycleBlocksPartnerWarTriggersVanguardShieldOrSubsidyAndPenalizesBreach(
+            GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village aCap = village(level, "millenaire:norman", "PactACap", base, 4, false);
+        Village vanguardCap = village(level, "millenaire:byzantines", "PactVanCap", base.offset(300, 0, 0), 4, false);
+        Village peerCap = village(level, "millenaire:seljuk", "PactPeerCap", base.offset(600, 0, 0), 4, false);
+        Village att1Cap = village(level, "millenaire:indian", "PactAtt1Cap", base.offset(900, 0, 0), 4, false);
+        Village att2Cap = village(level, "millenaire:japanese", "PactAtt2Cap", base.offset(1200, 0, 0), 4, false);
+        try {
+            AutonomySupport.raider(vanguardCap);
+            AutonomySupport.raider(vanguardCap);
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var a = data.create("PactA " + UUID.randomUUID(), aCap.getId().uuid());
+            var van = data.create("PactVan " + UUID.randomUUID(), vanguardCap.getId().uuid());
+            var peer = data.create("PactPeer " + UUID.randomUUID(), peerCap.getId().uuid());
+            var att1 = data.create("PactAtt1 " + UUID.randomUUID(), att1Cap.getId().uuid());
+            var att2 = data.create("PactAtt2 " + UUID.randomUUID(), att2Cap.getId().uuid());
+            data.startDay(2L, java.util.Map.of());
+
+            Stage5Support.relation(aCap, vanguardCap, 50);
+            Stage5Support.relation(aCap, peerCap, 50);
+            Stage5Support.relation(peerCap, att2Cap, 20);
+
+            var out1 = FeudalDiplomacyService.proposeDefensivePact(level, data, feudal, a.id(), van.id(), true, cfg);
+            h.assertTrue(out1.resolution() == FeudalDiplomacyService.Resolution.EXECUTED
+                            && FeudalDiplomacyService.hasActivePact(feudal, a.id(), van.id(), 2L),
+                    "Friendly NPC kingdom must accept defensive pact");
+            assertRejected(h, () -> VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, a.id(), van.id(), level.getGameTime(), cfg),
+                    "Defensive pact must block direct war declaration between allies");
+
+            // Stronger free ally (vanguardCap has 2 raiders) intercepts external war declaration.
+            var intercepted = VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, att1.id(), a.id(), level.getGameTime(), cfg);
+            h.assertTrue(intercepted.attackerKingdom().equals(att1.id())
+                            && intercepted.defenderKingdom().equals(van.id()),
+                    "Stronger defensive pact ally must intercept as vanguard defender");
+
+            // Equal-strength ally (peer) does not intercept; instead condemns attacker (-30), gets claim, and pays 20% subsidy.
+            var peerOut = FeudalDiplomacyService.proposeDefensivePact(level, data, feudal, a.id(), peer.id(), true, cfg);
+            h.assertTrue(peerOut.resolution() == FeudalDiplomacyService.Resolution.EXECUTED,
+                    "Second defensive pact within limit (2) must execute");
+            data.peace(intercepted.id(), KingdomSavedData.RULER_PEACE_REASON, 10);
+            feudal.removePact(a.id(), van.id());
+
+            int relBefore = peerCap.getRelation(att2Cap.getId());
+            var directWar = VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, att2.id(), a.id(), level.getGameTime(), cfg);
+            h.assertTrue(directWar.defenderKingdom().equals(a.id())
+                            && peerCap.getRelation(att2Cap.getId()) == relBefore - 30
+                            && feudal.activeClaim(att2.id(), peer.id(), 2L) == null
+                            && feudal.activeClaim(peer.id(), att2.id(), 2L) != null,
+                    "Non-vanguard pact ally must condemn attacker (-30) and gain a DEFENSIVE_PACT_ALLY claim");
+            long grossPeer = EconomyService.grossDailyIncome(level, data, feudal, peer.id());
+            long netPeer = EconomyService.dailyIncome(level, data, feudal, peer.id());
+            h.assertTrue(grossPeer == 20L && netPeer == 16L,
+                    "Peaceful ally of a defending pact partner must send 20% subsidy (20 -> 16), got " + netPeer);
+
+            // Breaking pact imposes -25 relation and 5-day truce.
+            int allyRelBeforeBreak = aCap.getRelation(peerCap.getId());
+            FeudalDiplomacyService.breakDefensivePact(level, data, feudal, a.id(), peer.id());
+            h.assertTrue(!FeudalDiplomacyService.hasActivePact(feudal, a.id(), peer.id(), 2L)
+                            && aCap.getRelation(peerCap.getId()) == allyRelBeforeBreak - 25
+                            && data.truceUntil(a.id(), peer.id()) >= 7L,
+                    "Breaking defensive pact must apply -25 relation penalty and 5-day truce");
+            h.succeed();
+        } finally {
+            remove(level, aCap, vanguardCap, peerCap, att1Cap, att2Cap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void diplomaticVassalageOffersAndProtectionRequestsRespectPowerRelationsAndHierarchy(
+            GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village suzCap = raidingVillage(level, "DipSuzCap", base, 4);
+        Village suzSub = village(level, "millenaire:norman", "DipSuzSub", base.offset(120, 0, 0), 2, false);
+        Village vasCap = village(level, "millenaire:byzantines", "DipVasCap", base.offset(300, 0, 0), 2, false);
+        Village thirdCap = village(level, "millenaire:seljuk", "DipThirdCap", base.offset(600, 0, 0), 2, false);
+        Village foeCap = village(level, "millenaire:indian", "DipFoeCap", base.offset(900, 0, 0), 2, false);
+        try {
+            AutonomySupport.raider(suzCap);
+            AutonomySupport.raider(suzCap);
+            AutonomySupport.raider(suzCap);
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var suz = data.create("DipSuz " + UUID.randomUUID(), suzCap.getId().uuid());
+            data.attach(suz.id(), suzSub.getId().uuid());
+            var vas = data.create("DipVas " + UUID.randomUUID(), vasCap.getId().uuid());
+            var third = data.create("DipThird " + UUID.randomUUID(), thirdCap.getId().uuid());
+            var foe = data.create("DipFoe " + UUID.randomUUID(), foeCap.getId().uuid());
+            data.startDay(2L, java.util.Map.of());
+
+            Stage5Support.relation(suzCap, vasCap, -10);
+            var refused = FeudalDiplomacyService.offerVassalage(level, data, feudal, suz.id(), vas.id(), 25, false, cfg);
+            h.assertTrue(refused.resolution() == FeudalDiplomacyService.Resolution.REFUSED,
+                    "Hostile NPC must refuse diplomatic vassalage offer");
+
+            Stage5Support.relation(suzCap, vasCap, 50);
+            var accepted = FeudalDiplomacyService.offerVassalage(level, data, feudal, suz.id(), vas.id(), 25, true, cfg);
+            h.assertTrue(accepted.resolution() == FeudalDiplomacyService.Resolution.EXECUTED
+                            && feudal.vassalContract(vas.id()) != null,
+                    "Friendly weaker NPC must accept diplomatic vassalage offer from stronger kingdom");
+
+            // Protection request rejected while at war.
+            var war = data.declareWar(foe.id(), third.id(), level.getGameTime());
+            Stage5Support.relation(suzCap, thirdCap, 20);
+            assertRejected(h, () -> FeudalDiplomacyService.requestProtection(
+                    level, data, feudal, third.id(), suz.id(), 25, true, cfg),
+                    "Kingdom currently at war must be barred from requesting vassal protection");
+            data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON, 1);
+
+            int relBefore = suzCap.getRelation(thirdCap.getId());
+            var prot = FeudalDiplomacyService.requestProtection(
+                    level, data, feudal, third.id(), suz.id(), 25, true, cfg);
+            h.assertTrue(prot.resolution() == FeudalDiplomacyService.Resolution.EXECUTED
+                            && feudal.vassalContract(third.id()) != null
+                            && suzCap.getRelation(thirdCap.getId()) == relBefore + 10,
+                    "Peaceful kingdom's protection request must succeed with +10 goodwill");
+
+            // Player proposal + accept/refuse round-trip.
+            var suzRuler = new Stage5Support.TestPlayer(level, "DipSuzRuler");
+            data.claimRule(suz.id(), suzRuler.getUUID(), "DipSuzRuler", level.getGameTime());
+            var propOut = FeudalDiplomacyService.requestProtection(
+                    level, data, feudal, foe.id(), suz.id(), 25, false, cfg);
+            h.assertTrue(propOut.resolution() == FeudalDiplomacyService.Resolution.PROPOSED
+                            && propOut.proposal() != null,
+                    "Proposal to player-ruled kingdom must stay pending until answered");
+            FeudalDiplomacyService.acceptProposal(level, data, feudal, suz.id(), propOut.proposal().id(), cfg);
+            h.assertTrue(feudal.vassalContract(foe.id()) != null && feudal.proposal(propOut.proposal().id()) == null,
+                    "Accepting protection proposal must establish vassal contract and remove proposal");
+            h.succeed();
+        } finally {
+            remove(level, suzCap, suzSub, vasCap, thirdCap, foeCap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void peaceTableWhitePeaceAndWarReparationsConserveCoinsLoadedAndUnloaded(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village aCap = village(level, "millenaire:norman", "RepACap", base, 4, true);
+        Village bCap = village(level, "millenaire:byzantines", "RepBCap", base.offset(300, 0, 0), 4, true);
+        Village uCap = village(level, "millenaire:seljuk", "RepUCap", base.offset(600, 0, 0), 4, false);
+        Village vCap = village(level, "millenaire:indian", "RepVCap", base.offset(900, 0, 0), 4, true);
+        try {
+            seedCoin(level, aCap);
+            seedCoin(level, aCap); // ensure >= 64 coins -> overwrite with 128 below
+            ChestBlockEntity chestA = (ChestBlockEntity) level.getBlockEntity(
+                    aCap.getTownhall().getInventory().getChestPositions().getFirst());
+            chestA.setItem(0, new ItemStack(ModItems.DENIER_ARGENT.get(), 2));
+            chestA.setChanged();
+
+            KingdomSavedData data = KingdomSavedData.get(level);
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var a = data.create("RepA " + UUID.randomUUID(), aCap.getId().uuid());
+            var b = data.create("RepB " + UUID.randomUUID(), bCap.getId().uuid());
+            var u = data.create("RepU " + UUID.randomUUID(), uCap.getId().uuid());
+            var v = data.create("RepV " + UUID.randomUUID(), vCap.getId().uuid());
+            if (data.day() < 5L)
+                data.startDay(5L, java.util.Map.of());
+            long dayNow = Math.max(5L, data.day());
+
+            // Case A: loaded NPC payer pays 80 deniers immediately -> exact conservation (128 -> 48, 0 -> 80).
+            var war1 = data.declareWar(a.id(), b.id(), level.getGameTime());
+            var rep1 = new PeaceProposal(war1.id(), a.id(), PeaceTermKind.WAR_REPARATIONS, b.id(), 80L, null, 0, dayNow);
+            var out1 = FeudalDiplomacyService.proposePeaceTerms(level, data, feudal, a.id(), rep1, true, cfg);
+            h.assertTrue(out1.resolution() == FeudalDiplomacyService.Resolution.EXECUTED
+                            && countDeniers(level, aCap) == 48 && countDeniers(level, bCap) == 80
+                            && feudal.reparation(a.id()) == null,
+                    "Loaded war reparations must transfer exact coins (a=" + countDeniers(level, aCap)
+                            + ", b=" + countDeniers(level, bCap) + ")");
+
+            // Case B: unloaded payer creates ReparationObligation garnished daily (no invented coins).
+            var war2 = data.declareWar(u.id(), v.id(), level.getGameTime());
+            var rep2 = new PeaceProposal(war2.id(), u.id(), PeaceTermKind.WAR_REPARATIONS, v.id(), 80L, null, 0, dayNow);
+            var out2 = FeudalDiplomacyService.proposePeaceTerms(level, data, feudal, u.id(), rep2, true, cfg);
+            h.assertTrue(out2.resolution() == FeudalDiplomacyService.Resolution.EXECUTED
+                            && countDeniers(level, vCap) == 0
+                            && feudal.reparation(u.id()) != null
+                            && feudal.reparation(u.id()).remainingDeniers() == 80L,
+                    "Unloaded payer reparations must record durable debt without inventing coins");
+            FeudalDiplomacyService.runDay(level, data, feudal, dayNow + 1L, cfg);
+            h.assertTrue(feudal.reparation(u.id()).remainingDeniers() == 70L
+                            && countDeniers(level, vCap) == 10,
+                    "Daily garnishment must collect 50% (10 deniers) from level 5 payer to beneficiary");
+
+            // Case C: White Peace by attacker executes immediately.
+            var war3 = data.declareWar(a.id(), v.id(), level.getGameTime());
+            var wp = new PeaceProposal(war3.id(), a.id(), PeaceTermKind.WHITE_PEACE, null, 0L, null, 0, dayNow + 1L);
+            var out3 = FeudalDiplomacyService.proposePeaceTerms(level, data, feudal, a.id(), wp, true, cfg);
+            h.assertTrue(out3.resolution() == FeudalDiplomacyService.Resolution.EXECUTED
+                            && data.war(war3.id()).status() == KingdomSavedData.WarStatus.PEACE,
+                    "White peace by attacker must execute immediately");
+            h.succeed();
+        } finally {
+            remove(level, aCap, bCap, uCap, vCap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void peaceTableTerritoryCessionAtomicallyTransfersBorderVillageUpdatesLoyaltyAndChronicle(
+            GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village winCap = village(level, "millenaire:norman", "CedeWinCap", base, 4, true);
+        Village loseCap = village(level, "millenaire:byzantines", "CedeLoseCap", base.offset(500, 0, 0), 4, false);
+        Village border = village(level, "millenaire:byzantines", "CedeBorder", base.offset(300, 0, 0), 2, false);
+        KingdomSavedData data = KingdomSavedData.get(level);
+        FeudalSavedData feudal = FeudalSavedData.get(level);
+        FeudalConfig.Settings cfg = FeudalConfig.current();
+        try {
+            AutonomySupport.raider(winCap);
+            AutonomySupport.raider(winCap);
+            var win = data.create("CedeWin " + UUID.randomUUID(), winCap.getId().uuid());
+            var lose = data.create("CedeLose " + UUID.randomUUID(), loseCap.getId().uuid());
+            data.attach(lose.id(), border.getId().uuid());
+            var winRuler = new Stage5Support.TestPlayer(level, "CedeWinRuler");
+            Stage5Support.reputation(h, winCap, winRuler.getUUID(), 40_000);
+            data.claimRule(win.id(), winRuler.getUUID(), "CedeWinRuler", level.getGameTime());
+
+            long day = Math.max(4L, data.day());
+            var war = data.declareWar(win.id(), lose.id(), level.getGameTime());
+            feudal.putPeaceProposal(new PeaceProposal(war.id(), lose.id(), PeaceTermKind.CEDE_TERRITORY,
+                    win.id(), 0L, border.getId().uuid(), 0, day));
+            War ended = FeudalDiplomacyService.acceptPeaceTerms(level, data, feudal, win.id(), war.id(), cfg);
+            h.assertTrue(ended.status() == KingdomSavedData.WarStatus.PEACE
+                            && win.id().equals(data.owner(border.getId().uuid()))
+                            && feudal.villageState(border.getId().uuid()).loyalty() == cfg.conqueredInitialLoyalty()
+                            && feudal.activeClaim(lose.id(), win.id(), Math.max(0L, data.day())) != null
+                            && "CEDED_TERRITORY".equals(
+                                    feudal.activeClaim(lose.id(), win.id(), Math.max(0L, data.day())).reason()),
+                    "Territory cession must transfer village atomically, set conqueredInitialLoyalty, and grant CEDED_TERRITORY claim");
+            var inc = HistoryHooks.store(level)
+                    .query(new HistoryStore.Query(win.id(), HistoryEvent.Kind.INCORPORATION, 0, Long.MAX_VALUE, null, 8))
+                    .events();
+            h.assertTrue(inc.stream().anyMatch(ev -> "PEACE_CESSION".equals(ev.reason())
+                            && "CEDED".equals(ev.outcome()) && ev.realms().size() == 2),
+                    "Chronicle must record PEACE_CESSION / CEDED with both realms");
+            h.succeed();
+        } finally {
+            remove(level, winCap, loseCap, border);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void peaceTableForcedVassalizationSubjugatesDefeatedRealmReleasesSubVassalsAndGrantsTruce(
+            GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village winCap = village(level, "millenaire:norman", "SubWinCap", base, 4, false);
+        Village loseCap = village(level, "millenaire:byzantines", "SubLoseCap", base.offset(400, 0, 0), 4, false);
+        Village subCap = village(level, "millenaire:seljuk", "SubSubCap", base.offset(800, 0, 0), 2, false);
+        Village allyCap = village(level, "millenaire:indian", "SubAllyCap", base.offset(1200, 0, 0), 2, false);
+        try {
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var win = data.create("SubWin " + UUID.randomUUID(), winCap.getId().uuid());
+            var lose = data.create("SubLose " + UUID.randomUUID(), loseCap.getId().uuid());
+            var sub = data.create("SubSub " + UUID.randomUUID(), subCap.getId().uuid());
+            var ally = data.create("SubAlly " + UUID.randomUUID(), allyCap.getId().uuid());
+            data.startDay(5L, java.util.Map.of());
+
+            VassalService.establishVassalage(level, data, feudal, sub.id(), lose.id(), 25, cfg);
+            feudal.putPact(new DefensivePact(Pair.of(lose.id(), ally.id()), 5L, 35L));
+
+            var winRuler = new Stage5Support.TestPlayer(level, "SubWinRuler");
+            var loseRuler = new Stage5Support.TestPlayer(level, "SubLoseRuler");
+            data.claimRule(win.id(), winRuler.getUUID(), "SubWinRuler", level.getGameTime());
+            data.claimRule(lose.id(), loseRuler.getUUID(), "SubLoseRuler", level.getGameTime());
+
+            var war = data.declareWar(win.id(), lose.id(), level.getGameTime());
+            var prop = new PeaceProposal(war.id(), win.id(), PeaceTermKind.FORCED_VASSALIZATION,
+                    win.id(), 0L, null, 25, 5L);
+            var out = FeudalDiplomacyService.proposePeaceTerms(level, data, feudal, win.id(), prop, true, cfg);
+            h.assertTrue(out.resolution() == FeudalDiplomacyService.Resolution.PROPOSED,
+                    "Proposal to ruled loser waits for acceptance");
+            FeudalDiplomacyService.acceptPeaceTerms(level, data, feudal, lose.id(), war.id(), cfg);
+
+            h.assertTrue(data.war(war.id()).status() == KingdomSavedData.WarStatus.PEACE
+                            && feudal.vassalContract(lose.id()) != null
+                            && feudal.vassalContract(lose.id()).suzerainKingdomId().equals(win.id())
+                            && feudal.vassalContract(sub.id()) == null
+                            && feudal.pact(lose.id(), ally.id()) == null
+                            && data.truceUntil(win.id(), lose.id()) >= 5L + cfg.independenceTruceDays(),
+                    "Forced vassalization must subjugate loser, release sub-vassal, dissolve pacts, and grant truce");
+            h.succeed();
+        } finally {
+            remove(level, winCap, loseCap, subCap, allyCap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void npcDiplomacyAutonomyFormsPactsSeeksProtectionAndExposesPactsInAtlasViews(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village aCap = village(level, "millenaire:norman", "AutoACap", base, 4, false);
+        Village bCap = village(level, "millenaire:byzantines", "AutoBCap", base.offset(300, 0, 0), 4, false);
+        boolean oldPublic = AtlasConfig.PUBLIC.get();
+        KingdomSavedData data = KingdomSavedData.get(level);
+        FeudalSavedData feudal = FeudalSavedData.get(level);
+        FeudalConfig.Settings cfg = FeudalConfig.current();
+        var a = data.create("AutoA " + UUID.randomUUID(), aCap.getId().uuid());
+        var b = data.create("AutoB " + UUID.randomUUID(), bCap.getId().uuid());
+        try {
+            AtlasConfig.PUBLIC.set(true);
+            long day = Math.max(0L, data.day());
+            Stage5Support.relation(aCap, bCap, 50);
+
+            var observer = new Stage5Support.TestPlayer(level, "PactAtlasObs");
+            var atlasReq = new ChronicleRequestPayload(UUID.randomUUID(), 1, "ATLAS", Optional.empty(), "", 0,
+                    Long.MAX_VALUE, Optional.empty(), "", Optional.empty(), Optional.empty());
+            String revBefore = AtlasViews.build(observer, atlasReq).getString("revision");
+
+            int loadedBefore = level.getChunkSource().getLoadedChunksCount();
+            for (int seed = 0; seed < 60 && !FeudalDiplomacyService.hasActivePact(feudal, a.id(), b.id(), day); seed++) {
+                FeudalDiplomacyService.evaluateNpcAutonomy(
+                        level, data, feudal, day, RandomSource.create(seed),
+                        com.millenairekingdoms.autonomy.AutonomyConfig.current(), cfg);
+            }
+            h.assertTrue(FeudalDiplomacyService.hasActivePact(feudal, a.id(), b.id(), day),
+                    "evaluateNpcAutonomy must deterministically form a defensive pact between friendly NPC kingdoms");
+            var atlasAfter = AtlasViews.build(observer, atlasReq);
+            String revAfter = atlasAfter.getString("revision");
+            h.assertTrue(!revBefore.equals(revAfter),
+                    "Active defensive pact must update AtlasViews revision fingerprint");
+            h.assertTrue(atlasAfter.getList("pacts", 10).stream()
+                            .anyMatch(t -> {
+                                CompoundTag ct = (CompoundTag) t;
+                                UUID ka = ct.getUUID("kingdomA");
+                                UUID kb = ct.getUUID("kingdomB");
+                                return (ka.equals(a.id()) && kb.equals(b.id()))
+                                        || (ka.equals(b.id()) && kb.equals(a.id()));
+                            }),
+                    "ATLAS view must list active defensive pact");
+            var infoA = AtlasViews.build(observer, new ChronicleRequestPayload(UUID.randomUUID(), 1, "INFO",
+                    Optional.of(a.id()), "", 0, Long.MAX_VALUE, Optional.empty(), "",
+                    Optional.empty(), Optional.empty())).getCompound("info");
+            h.assertTrue(infoA.getList("pacts", 10).size() == 1,
+                    "INFO view must expose active defensive pact for member kingdom");
+            h.assertTrue(level.getChunkSource().getLoadedChunksCount() == loadedBefore,
+                    "NPC diplomacy autonomy and AtlasViews must never force-load chunks");
+            h.succeed();
+        } finally {
+            AtlasConfig.PUBLIC.set(oldPublic);
+            feudal.removePact(a.id(), b.id());
+            remove(level, aCap, bCap);
+        }
+    }
+
     private static int countDeniers(ServerLevel level, Village village) {
         int total = 0;
         for (BlockPos cp : village.getTownhall().getInventory().getChestPositions()) {
@@ -1145,6 +1536,24 @@ public final class FeudalGameTests {
     private static BlockPos nextOrigin(boolean read) {
         int x = ((read || RoyalShipmentSupport.read()) ? 1_800_000 : 1_600_000) + NEXT.incrementAndGet() * 4096;
         return new BlockPos(x, -50, 80_000);
+    }
+
+    private static Village raidingVillage(ServerLevel level, String name, BlockPos origin, int townHallPlanLevel) {
+        var plan = ModCultures.getAllBuildingPlans().values().stream()
+                .filter(p -> p.id().toString().equals("millenaire:byzantines/archives_a_0"))
+                .findFirst()
+                .orElseThrow();
+        var type = AutonomySupport.raidingType();
+        Village v = new Village(VillageId.random(), type.culture(), type.id(), origin);
+        v.setVillageName(name);
+        BuildingInstance hall = new BuildingInstance(BuildingId.random(), plan.id(), origin, Rotation.NONE,
+                BuildingInstance.Status.COMPLETE, null, "a", townHallPlanLevel);
+        hall.resolveSpecialPoints(plan);
+        hall.initInventory();
+        v.addBuilding(hall);
+        v.setActive(false);
+        VillageSavedData.get(level).getVillageManager().addVillage(v);
+        return v;
     }
 
     private static Village village(ServerLevel level, String cultureId, String name, BlockPos origin,

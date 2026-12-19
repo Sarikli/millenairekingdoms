@@ -505,6 +505,59 @@ public final class KingdomSavedData extends SavedData {
                 state.receipts, state.last, wars, state.rulers, state.ledger.withTruces(truces)));
         return ended;
     }
+
+    /** Records or extends a truce between two living kingdoms (for example after breaking a defensive pact). */
+    public void grantTruce(UUID a, UUID b, int truceDays) {
+        check(a != null && b != null && !a.equals(b), "Invalid truce participants.");
+        check(truceDays > 0, "Invalid truce length.");
+        Kingdom ka = kingdom(a);
+        Kingdom kb = kingdom(b);
+        check(ka != null && !ka.fallen() && kb != null && !kb.fallen(), "Truce requires two living kingdoms.");
+        var truces = new HashMap<>(state.ledger.truces);
+        truces.merge(Pair.of(a, b), state.ledger.today() + truceDays, Math::max);
+        publishLedger(state.ledger.withTruces(truces));
+    }
+
+    /**
+     * Atomically ends an active war with a truce while transferring one non-capital village from {@code fromKingdomId}
+     * to {@code toKingdomId}.
+     */
+    public War peaceWithCession(UUID warId, String reason, int truceDays, UUID fromKingdomId, UUID toKingdomId,
+            UUID cededVillageId) {
+        check(PEACE_REASONS.contains(reason), "Invalid peace reason.");
+        check(truceDays >= 0, "Invalid truce length.");
+        var war = war(warId);
+        check(war != null, "Unknown war.");
+        check(war.status == WarStatus.ACTIVE, "Peace cession requires an active war.");
+        check(!hasActiveConquest(war.attackerKingdom) && !hasActiveConquest(war.defenderKingdom),
+                "Conquest raids are still active; retry peace after their normal cleanup.");
+        boolean validSides = (war.attackerKingdom.equals(fromKingdomId) && war.defenderKingdom.equals(toKingdomId))
+                || (war.defenderKingdom.equals(fromKingdomId) && war.attackerKingdom.equals(toKingdomId));
+        check(validSides, "Cession sides must match the belligerents of the active war.");
+        Kingdom from = kingdom(fromKingdomId);
+        Kingdom to = kingdom(toKingdomId);
+        check(from != null && !from.fallen() && to != null && !to.fallen(), "Both kingdoms must be living.");
+        check(cededVillageId != null && fromKingdomId.equals(owner(cededVillageId)),
+                "Ceded village must belong to the ceding kingdom.");
+        check(!cededVillageId.equals(from.capital), "A kingdom's capital cannot be ceded in a peace treaty.");
+        check(!involves(cededVillageId), "Village in an active raid cannot be ceded mid-battle.");
+
+        var ended = new War(war.id, war.attackerKingdom, war.defenderKingdom, war.startGameTime, WarStatus.PEACE,
+                war.initialDefenderMembers, reason);
+        var wars = new HashMap<>(state.wars);
+        wars.put(warId, ended);
+        var truces = new HashMap<>(state.ledger.truces);
+        if (truceDays > 0)
+            truces.merge(
+                    Pair.of(war.attackerKingdom, war.defenderKingdom), state.ledger.today() + truceDays, Math::max);
+        var membership = new HashMap<>(state.membership);
+        membership.put(cededVillageId, toKingdomId);
+        var revisions = new HashMap<>(state.revisions);
+        revisions.put(cededVillageId, Math.addExact(revision(cededVillageId), 1L));
+        publish(new State(state.kingdoms, membership, revisions, state.progress, state.active,
+                state.receipts, state.last, wars, state.rulers, state.ledger.withTruces(truces)));
+        return ended;
+    }
     /** Supplies the configured truce length; KingdomSavedData itself never reads the server config. */
     public static java.util.function.IntSupplier defaultTruceDays = () -> 10;
     private void publishWars(Map<UUID, War> wars) {

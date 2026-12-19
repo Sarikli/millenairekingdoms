@@ -271,17 +271,29 @@ public final class HistoryHooks {
                         r.getUUID("id").toString(), rs, List.of(place(level, village)), null, "", "RECORDED_CONQUEST",
                         r.getString("outcome"), Map.of()));
             }
-        for (var entry : owners.entrySet())
-            if (!oldOwners.containsKey(entry.getKey()) && !conquered.contains(entry.getKey())) {
+        for (var entry : owners.entrySet()) {
+            if (!conquered.contains(entry.getKey())) {
                 var id = entry.getValue().getUUID("kingdom");
                 var k = newKingdoms.get(id);
-                if (!oldKingdoms.containsKey(id) && k.getUUID("capital").equals(entry.getKey()))
-                    continue;
-                out.add(event(level, HistoryEvent.Kind.INCORPORATION,
-                        entry.getKey() + "/" + revisions.get(entry.getKey()).getLong("revision"),
-                        List.of(describe.apply(id)), List.of(place(level, entry.getKey())), null, "",
-                        "RECORDED_ATTACHMENT", "INCORPORATED", Map.of()));
+                if (!oldOwners.containsKey(entry.getKey())) {
+                    if (!oldKingdoms.containsKey(id) && k.getUUID("capital").equals(entry.getKey()))
+                        continue;
+                    out.add(event(level, HistoryEvent.Kind.INCORPORATION,
+                            entry.getKey() + "/" + revisions.get(entry.getKey()).getLong("revision"),
+                            List.of(describe.apply(id)), List.of(place(level, entry.getKey())), null, "",
+                            "RECORDED_ATTACHMENT", "INCORPORATED", Map.of()));
+                } else {
+                    UUID oldId = oldOwners.get(entry.getKey()).getUUID("kingdom");
+                    if (!id.equals(oldId) && oldKingdoms.containsKey(id)) {
+                        out.add(event(level, HistoryEvent.Kind.INCORPORATION,
+                                entry.getKey() + "/" + revisions.get(entry.getKey()).getLong("revision"),
+                                List.of(describe.apply(id), describe.apply(oldId)),
+                                List.of(place(level, entry.getKey())), null, "",
+                                "PEACE_CESSION", "CEDED", Map.of("cededFrom", oldId.toString())));
+                    }
+                }
             }
+        }
         for (var w : wars.values()) {
             var id = w.getUUID("id");
             var old = oldWars.get(id);

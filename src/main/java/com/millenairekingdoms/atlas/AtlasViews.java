@@ -97,6 +97,13 @@ public final class AtlasViews {
                     .sorted(Comparator.comparing(com.millenairekingdoms.feudal.FeudalSavedData.VassalContract::vassalKingdomId))
                     .forEach(vc -> fingerprint.append('/').append(vc.vassalKingdomId())
                             .append("->").append(vc.suzerainKingdomId()).append('%').append(vc.tributePercent()));
+            feudal.allPacts()
+                    .stream()
+                    .filter(p -> feudalDay <= p.expiresDay())
+                    .sorted(Comparator.comparing((com.millenairekingdoms.feudal.FeudalSavedData.DefensivePact p) -> p.kingdoms().low())
+                            .thenComparing(p -> p.kingdoms().high()))
+                    .forEach(p -> fingerprint.append('/').append(p.kingdoms().low())
+                            .append("<->").append(p.kingdoms().high()).append('@').append(p.expiresDay()));
         }
         view.putString(
                 "revision", UUID.nameUUIDFromBytes(fingerprint.toString().getBytes(StandardCharsets.UTF_8)).toString());
@@ -217,6 +224,19 @@ public final class AtlasViews {
                 }
             }
             view.put("vassals", vassals);
+            var pacts = new ListTag();
+            for (var dp : feudal.allPacts()) {
+                if (feudalDay <= dp.expiresDay()
+                        && (ids.contains(dp.kingdoms().low()) || ids.contains(dp.kingdoms().high()))) {
+                    var t = new CompoundTag();
+                    t.putUUID("kingdomA", dp.kingdoms().low());
+                    t.putUUID("kingdomB", dp.kingdoms().high());
+                    t.putLong("createdDay", dp.createdDay());
+                    t.putLong("expiresDay", dp.expiresDay());
+                    pacts.add(t);
+                }
+            }
+            view.put("pacts", pacts);
         }
         request.event().ifPresent(id -> {
             var event = HistoryHooks.store(level).get(id);
@@ -391,6 +411,17 @@ public final class AtlasViews {
                     myVassals.add(t);
                 }
                 out.put("vassals", myVassals);
+                var myPacts = new ListTag();
+                for (var dp : feudal.activePactsOf(id, feudalDay)) {
+                    UUID allyId = dp.kingdoms().low().equals(id) ? dp.kingdoms().high() : dp.kingdoms().low();
+                    var t = new CompoundTag();
+                    t.putUUID("ally", allyId);
+                    var allyRealm = data.kingdom(allyId);
+                    t.putString("allyName", allyRealm == null ? "?" : allyRealm.name());
+                    t.putLong("expiresDay", dp.expiresDay());
+                    myPacts.add(t);
+                }
+                out.put("pacts", myPacts);
             }
         }
         return out;

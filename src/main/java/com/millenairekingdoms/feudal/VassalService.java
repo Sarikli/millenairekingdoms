@@ -113,6 +113,15 @@ public final class VassalService {
         feudalData.putVassalContract(contract);
         feudalData.removeClaim(vassalKingdomId, suzerainKingdomId);
         feudalData.removeClaim(suzerainKingdomId, vassalKingdomId);
+        for (FeudalSavedData.DefensivePact dp : feudalData.pactsOf(vassalKingdomId)) {
+            feudalData.removePact(dp.kingdoms().low(), dp.kingdoms().high());
+        }
+        for (FeudalSavedData.DiplomaticProposal prop : feudalData.allProposals()) {
+            if (vassalKingdomId.equals(prop.proposerKingdomId())
+                    || vassalKingdomId.equals(prop.recipientKingdomId())) {
+                feudalData.removeProposal(prop.id());
+            }
+        }
 
         PoliticsService.notifyRuler(level, suzerainKingdomId,
                 Component.translatableWithFallback("millenairekingdoms.feudal.vassal_established",
@@ -449,10 +458,11 @@ public final class VassalService {
         }
 
         long day = Math.max(0L, kingdomData.day());
-        long truceUntil = kingdomData.truceUntil(attackerKingdomId, targetKingdomId);
-        KingdomException.check(truceUntil <= day, "millenairekingdoms.war.truce",
-                "%s and %s are bound by a truce until day %s.", attacker.name(), target.name(), truceUntil);
-        return kingdomData.declareWar(attackerKingdomId, targetKingdomId, gameTime);
+        KingdomException.check(!FeudalDiplomacyService.hasActivePact(feudalData, attackerKingdomId, targetKingdomId, day),
+                "millenairekingdoms.feudal.pact_blocks_war",
+                "Break the active defensive pact before declaring war on this ally.");
+        return FeudalDiplomacyService.resolveDefensivePactResponse(
+                level, kingdomData, feudalData, attackerKingdomId, targetKingdomId, gameTime, settings);
     }
 
     public static void refundPendingTribute(ServerLevel level, KingdomSavedData kingdomData,

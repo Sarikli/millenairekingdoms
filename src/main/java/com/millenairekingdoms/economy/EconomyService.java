@@ -72,9 +72,12 @@ public final class EconomyService {
         var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
         if (!feudalCfg.enabled() || feudalData == null || gross <= 0L)
             return gross;
-        return Math.max(0L,
+        long afterTribute = Math.max(0L,
                 gross - com.millenairekingdoms.feudal.VassalService.dailyTributeWithheld(
                         data, feudalData, kingdomId, gross));
+        return Math.max(0L,
+                afterTribute - com.millenairekingdoms.feudal.FeudalDiplomacyService.dailyObligationWithheld(
+                        data, feudalData, kingdomId, afterTribute));
     }
 
     /** Gross daily income before subtracting any vassal tribute owed to a suzerain. */

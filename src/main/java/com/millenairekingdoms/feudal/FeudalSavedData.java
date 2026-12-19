@@ -94,6 +94,52 @@ public final class FeudalSavedData extends SavedData {
         CANCELLED
     }
 
+    public enum ProposalKind {
+        DEFENSIVE_PACT,
+        OFFER_VASSALAGE,
+        REQUEST_PROTECTION
+    }
+
+    public record DiplomaticProposal(UUID id, ProposalKind kind, UUID proposerKingdomId, UUID recipientKingdomId,
+            int tributePercent, long createdDay, long expiresDay) {
+        public DiplomaticProposal {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(proposerKingdomId, "proposerKingdomId");
+            Objects.requireNonNull(recipientKingdomId, "recipientKingdomId");
+            tributePercent = Math.clamp(tributePercent, 0, 75);
+        }
+    }
+
+    public enum PeaceTermKind {
+        WHITE_PEACE,
+        WAR_REPARATIONS,
+        CEDE_TERRITORY,
+        FORCED_VASSALIZATION
+    }
+
+    public record PeaceProposal(UUID warId, UUID proposerKingdomId, PeaceTermKind kind, UUID beneficiaryKingdomId,
+            long reparationsDeniers, UUID cededVillageId, int tributePercent, long createdDay) {
+        public PeaceProposal {
+            Objects.requireNonNull(warId, "warId");
+            Objects.requireNonNull(proposerKingdomId, "proposerKingdomId");
+            Objects.requireNonNull(kind, "kind");
+            if (kind != PeaceTermKind.WHITE_PEACE)
+                Objects.requireNonNull(beneficiaryKingdomId, "beneficiaryKingdomId");
+            reparationsDeniers = Math.max(0L, reparationsDeniers);
+            tributePercent = Math.clamp(tributePercent, 0, 75);
+        }
+    }
+
+    public record ReparationObligation(UUID payerKingdomId, UUID beneficiaryKingdomId, long remainingDeniers,
+            long createdDay) {
+        public ReparationObligation {
+            Objects.requireNonNull(payerKingdomId, "payerKingdomId");
+            Objects.requireNonNull(beneficiaryKingdomId, "beneficiaryKingdomId");
+            remainingDeniers = Math.max(0L, remainingDeniers);
+        }
+    }
+
     public record TributeShipment(UUID id, UUID vassalKingdomId, UUID suzerainKingdomId, UUID sourceCapitalId,
             UUID destinationCapitalId, long amountDeniers, long dispatchedDay, long dispatchedTick, long dueTick,
             TributeStatus status) {
@@ -117,6 +163,7 @@ public final class FeudalSavedData extends SavedData {
     private long lastProcessedDay = -1L;
     private long lastFiefTaxDay = -1L;
     private long lastVassalDay = -1L;
+    private long lastDiplomacyDay = -1L;
     private final Map<UUID, VillageLoyaltyState> villages = new LinkedHashMap<>();
     private final Map<UUID, Fief> fiefs = new LinkedHashMap<>();
     private final Map<UUID, Long> localOwed = new LinkedHashMap<>();
@@ -127,6 +174,9 @@ public final class FeudalSavedData extends SavedData {
     private final Set<UUID> independenceWars = new LinkedHashSet<>();
     private final Map<DirectedPair, CrownClaim> claims = new LinkedHashMap<>();
     private final Map<Pair, DefensivePact> pacts = new LinkedHashMap<>();
+    private final Map<UUID, DiplomaticProposal> proposals = new LinkedHashMap<>();
+    private final Map<UUID, PeaceProposal> peaceProposals = new LinkedHashMap<>();
+    private final Map<UUID, ReparationObligation> reparations = new LinkedHashMap<>();
 
     public FeudalSavedData() {}
 
@@ -531,6 +581,144 @@ public final class FeudalSavedData extends SavedData {
         return List.copyOf(pacts.values());
     }
 
+    public DefensivePact activePact(UUID a, UUID b, long currentDay) {
+        DefensivePact dp = pact(a, b);
+        return (dp != null && currentDay <= dp.expiresDay()) ? dp : null;
+    }
+
+    public List<DefensivePact> activePactsOf(UUID kingdomId, long currentDay) {
+        if (kingdomId == null)
+            return List.of();
+        List<DefensivePact> out = new ArrayList<>();
+        for (DefensivePact p : pacts.values()) {
+            if (p.kingdoms().has(kingdomId) && currentDay <= p.expiresDay())
+                out.add(p);
+        }
+        return List.copyOf(out);
+    }
+
+    public long lastDiplomacyDay() {
+        return lastDiplomacyDay;
+    }
+
+    public void setLastDiplomacyDay(long day) {
+        if (this.lastDiplomacyDay != day) {
+            this.lastDiplomacyDay = day;
+            setDirty();
+        }
+    }
+
+    public DiplomaticProposal proposal(UUID id) {
+        return id == null ? null : proposals.get(id);
+    }
+
+    public List<DiplomaticProposal> activeProposalsForRecipient(UUID recipientKingdomId, long currentDay) {
+        if (recipientKingdomId == null)
+            return List.of();
+        List<DiplomaticProposal> out = new ArrayList<>();
+        for (DiplomaticProposal p : proposals.values()) {
+            if (recipientKingdomId.equals(p.recipientKingdomId()) && currentDay <= p.expiresDay())
+                out.add(p);
+        }
+        return List.copyOf(out);
+    }
+
+    public DiplomaticProposal activeProposalBetween(ProposalKind kind, UUID proposerId, UUID recipientId,
+            long currentDay) {
+        if (kind == null || proposerId == null || recipientId == null)
+            return null;
+        for (DiplomaticProposal p : proposals.values()) {
+            if (p.kind() == kind && proposerId.equals(p.proposerKingdomId())
+                    && recipientId.equals(p.recipientKingdomId()) && currentDay <= p.expiresDay())
+                return p;
+        }
+        return null;
+    }
+
+    public void putProposal(DiplomaticProposal proposal) {
+        Objects.requireNonNull(proposal, "proposal");
+        proposals.put(proposal.id(), proposal);
+        setDirty();
+    }
+
+    public DiplomaticProposal removeProposal(UUID id) {
+        if (id == null)
+            return null;
+        DiplomaticProposal removed = proposals.remove(id);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<DiplomaticProposal> allProposals() {
+        return List.copyOf(proposals.values());
+    }
+
+    public PeaceProposal peaceProposal(UUID warId) {
+        return warId == null ? null : peaceProposals.get(warId);
+    }
+
+    public void putPeaceProposal(PeaceProposal proposal) {
+        Objects.requireNonNull(proposal, "proposal");
+        peaceProposals.put(proposal.warId(), proposal);
+        setDirty();
+    }
+
+    public PeaceProposal removePeaceProposal(UUID warId) {
+        if (warId == null)
+            return null;
+        PeaceProposal removed = peaceProposals.remove(warId);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<PeaceProposal> allPeaceProposals() {
+        return List.copyOf(peaceProposals.values());
+    }
+
+    public ReparationObligation reparation(UUID payerKingdomId) {
+        return payerKingdomId == null ? null : reparations.get(payerKingdomId);
+    }
+
+    public void putReparation(ReparationObligation obligation) {
+        Objects.requireNonNull(obligation, "obligation");
+        if (obligation.remainingDeniers() <= 0L) {
+            removeReparation(obligation.payerKingdomId());
+            return;
+        }
+        reparations.put(obligation.payerKingdomId(), obligation);
+        setDirty();
+    }
+
+    public void consumeReparation(UUID payerKingdomId, long paid) {
+        if (payerKingdomId == null || paid <= 0L)
+            return;
+        ReparationObligation cur = reparations.get(payerKingdomId);
+        if (cur == null)
+            return;
+        long left = cur.remainingDeniers() - paid;
+        if (left <= 0L)
+            reparations.remove(payerKingdomId);
+        else
+            reparations.put(payerKingdomId, new ReparationObligation(
+                    cur.payerKingdomId(), cur.beneficiaryKingdomId(), left, cur.createdDay()));
+        setDirty();
+    }
+
+    public ReparationObligation removeReparation(UUID payerKingdomId) {
+        if (payerKingdomId == null)
+            return null;
+        ReparationObligation removed = reparations.remove(payerKingdomId);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public List<ReparationObligation> allReparations() {
+        return List.copyOf(reparations.values());
+    }
+
     @Override
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
         tag.putInt("format", FORMAT);
@@ -666,6 +854,52 @@ public final class FeudalSavedData extends SavedData {
             indList.add(wt);
         }
         tag.put("independenceWars", indList);
+
+        tag.putLong("lastDiplomacyDay", lastDiplomacyDay);
+
+        ListTag propList = new ListTag();
+        for (DiplomaticProposal p : proposals.values()) {
+            CompoundTag pt = new CompoundTag();
+            pt.putUUID("id", p.id());
+            pt.putString("kind", p.kind().name());
+            pt.putUUID("proposerKingdomId", p.proposerKingdomId());
+            pt.putUUID("recipientKingdomId", p.recipientKingdomId());
+            pt.putInt("tributePercent", p.tributePercent());
+            pt.putLong("createdDay", p.createdDay());
+            pt.putLong("expiresDay", p.expiresDay());
+            propList.add(pt);
+        }
+        tag.put("proposals", propList);
+
+        ListTag ppList = new ListTag();
+        for (PeaceProposal pp : peaceProposals.values()) {
+            CompoundTag pt = new CompoundTag();
+            pt.putUUID("warId", pp.warId());
+            pt.putUUID("proposerKingdomId", pp.proposerKingdomId());
+            pt.putString("kind", pp.kind().name());
+            if (pp.beneficiaryKingdomId() != null)
+                pt.putUUID("beneficiaryKingdomId", pp.beneficiaryKingdomId());
+            pt.putLong("reparationsDeniers", pp.reparationsDeniers());
+            if (pp.cededVillageId() != null)
+                pt.putUUID("cededVillageId", pp.cededVillageId());
+            pt.putInt("tributePercent", pp.tributePercent());
+            pt.putLong("createdDay", pp.createdDay());
+            ppList.add(pt);
+        }
+        tag.put("peaceProposals", ppList);
+
+        ListTag repList = new ListTag();
+        for (ReparationObligation ro : reparations.values()) {
+            if (ro.remainingDeniers() <= 0L)
+                continue;
+            CompoundTag rt = new CompoundTag();
+            rt.putUUID("payerKingdomId", ro.payerKingdomId());
+            rt.putUUID("beneficiaryKingdomId", ro.beneficiaryKingdomId());
+            rt.putLong("remainingDeniers", ro.remainingDeniers());
+            rt.putLong("createdDay", ro.createdDay());
+            repList.add(rt);
+        }
+        tag.put("reparations", repList);
         return tag;
     }
 
@@ -818,6 +1052,73 @@ public final class FeudalSavedData extends SavedData {
             CompoundTag wt = indList.getCompound(i);
             if (wt.hasUUID("warId"))
                 data.independenceWars.add(wt.getUUID("warId"));
+        }
+
+        data.lastDiplomacyDay = tag.contains("lastDiplomacyDay", Tag.TAG_LONG) ? tag.getLong("lastDiplomacyDay") : -1L;
+
+        ListTag propList = tag.getList("proposals", Tag.TAG_COMPOUND);
+        for (int i = 0; i < propList.size(); i++) {
+            CompoundTag pt = propList.getCompound(i);
+            if (!pt.hasUUID("id") || !pt.hasUUID("proposerKingdomId") || !pt.hasUUID("recipientKingdomId"))
+                continue;
+            ProposalKind kind;
+            try {
+                kind = ProposalKind.valueOf(pt.getString("kind"));
+            } catch (IllegalArgumentException ignored) {
+                continue;
+            }
+            DiplomaticProposal dp = new DiplomaticProposal(
+                    pt.getUUID("id"),
+                    kind,
+                    pt.getUUID("proposerKingdomId"),
+                    pt.getUUID("recipientKingdomId"),
+                    pt.getInt("tributePercent"),
+                    pt.getLong("createdDay"),
+                    pt.getLong("expiresDay"));
+            data.proposals.put(dp.id(), dp);
+        }
+
+        ListTag ppList = tag.getList("peaceProposals", Tag.TAG_COMPOUND);
+        for (int i = 0; i < ppList.size(); i++) {
+            CompoundTag pt = ppList.getCompound(i);
+            if (!pt.hasUUID("warId") || !pt.hasUUID("proposerKingdomId"))
+                continue;
+            PeaceTermKind kind;
+            try {
+                kind = PeaceTermKind.valueOf(pt.getString("kind"));
+            } catch (IllegalArgumentException ignored) {
+                continue;
+            }
+            UUID beneficiary = pt.hasUUID("beneficiaryKingdomId") ? pt.getUUID("beneficiaryKingdomId") : null;
+            if (kind != PeaceTermKind.WHITE_PEACE && beneficiary == null)
+                continue;
+            UUID ceded = pt.hasUUID("cededVillageId") ? pt.getUUID("cededVillageId") : null;
+            PeaceProposal pp = new PeaceProposal(
+                    pt.getUUID("warId"),
+                    pt.getUUID("proposerKingdomId"),
+                    kind,
+                    beneficiary,
+                    pt.getLong("reparationsDeniers"),
+                    ceded,
+                    pt.getInt("tributePercent"),
+                    pt.getLong("createdDay"));
+            data.peaceProposals.put(pp.warId(), pp);
+        }
+
+        ListTag repList = tag.getList("reparations", Tag.TAG_COMPOUND);
+        for (int i = 0; i < repList.size(); i++) {
+            CompoundTag rt = repList.getCompound(i);
+            if (!rt.hasUUID("payerKingdomId") || !rt.hasUUID("beneficiaryKingdomId"))
+                continue;
+            long remaining = rt.getLong("remainingDeniers");
+            if (remaining <= 0L)
+                continue;
+            ReparationObligation ro = new ReparationObligation(
+                    rt.getUUID("payerKingdomId"),
+                    rt.getUUID("beneficiaryKingdomId"),
+                    remaining,
+                    rt.getLong("createdDay"));
+            data.reparations.put(ro.payerKingdomId(), ro);
         }
         return data;
     }

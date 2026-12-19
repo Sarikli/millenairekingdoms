@@ -39,6 +39,12 @@ public final class FeudalConfig {
     public static ModConfigSpec.BooleanValue VASSAL_AUTO_DEFENSE;
     public static ModConfigSpec.IntValue INDEPENDENCE_HOLD_DAYS;
     public static ModConfigSpec.IntValue INDEPENDENCE_TRUCE_DAYS;
+    public static ModConfigSpec.IntValue DEFENSIVE_PACT_DURATION_DAYS;
+    public static ModConfigSpec.IntValue DEFENSIVE_PACT_MIN_RELATION;
+    public static ModConfigSpec.IntValue MAX_DEFENSIVE_PACTS_PER_KINGDOM;
+    public static ModConfigSpec.IntValue DIPLOMATIC_PROPOSAL_EXPIRY_DAYS;
+    public static ModConfigSpec.IntValue VASSAL_OFFER_MIN_RELATION;
+    public static ModConfigSpec.IntValue MAX_VASSALS_PER_SUZERAIN;
 
     public record Settings(boolean enabled, int fullAuthorityDistance, int roadFullAuthorityDistance,
             int authorityFalloffDistance, double minDistanceAuthority, double roadAuthorityBonus, int defaultLoyalty,
@@ -50,10 +56,12 @@ public final class FeudalConfig {
             int fiefCrownTaxPercent, int fiefSeatAutonomyBonus, int fiefRevokeLoyaltyPenalty,
             int crownClaimDurationDays, int shatterMinVillages, int shatterLowLoyaltyAverage,
             int vassalDefaultTributePercent, int vassalTributeIntervalDays, boolean vassalAutoDefense,
-            int independenceHoldDays, int independenceTruceDays) {
+            int independenceHoldDays, int independenceTruceDays, int defensivePactDurationDays,
+            int defensivePactMinRelation, int maxDefensivePactsPerKingdom, int diplomaticProposalExpiryDays,
+            int vassalOfferMinRelation, int maxVassalsPerSuzerain) {
         public static final Settings DEFAULT = new Settings(
                 true, 200, 450, 600, 0.20, 0.20, 75, 45, 3, 60, 2, 1, 1, 10, 4, 4, 10, 10, 3, 2, 40, 20,
-                3, 600, 50, 2, 20, 45, 5, 30, 25, 1, true, 12, 20);
+                3, 600, 50, 2, 20, 45, 5, 30, 25, 1, true, 12, 20, 30, 30, 2, 5, 25, 3);
     }
 
     private FeudalConfig() {}
@@ -131,6 +139,18 @@ public final class FeudalConfig {
                 .defineInRange("independenceHoldDays", 12, 3, 60);
         INDEPENDENCE_TRUCE_DAYS = b.comment("Truce duration in kingdom days granted after a vassal wins independence.")
                 .defineInRange("independenceTruceDays", 20, 0, 120);
+        DEFENSIVE_PACT_DURATION_DAYS = b.comment("Duration in kingdom days for a newly signed defensive pact.")
+                .defineInRange("defensivePactDurationDays", 30, 5, 180);
+        DEFENSIVE_PACT_MIN_RELATION = b.comment("Base capital relation required for an NPC kingdom to sign a defensive pact.")
+                .defineInRange("defensivePactMinRelation", 30, -100, 100);
+        MAX_DEFENSIVE_PACTS_PER_KINGDOM = b.comment("Maximum active defensive pacts one sovereign kingdom may hold.")
+                .defineInRange("maxDefensivePactsPerKingdom", 2, 1, 5);
+        DIPLOMATIC_PROPOSAL_EXPIRY_DAYS = b.comment("Kingdom days before an unanswered diplomatic proposal expires.")
+                .defineInRange("diplomaticProposalExpiryDays", 5, 1, 30);
+        VASSAL_OFFER_MIN_RELATION = b.comment("Base capital relation required for an NPC kingdom to consider a vassalage offer.")
+                .defineInRange("vassalOfferMinRelation", 25, -100, 100);
+        MAX_VASSALS_PER_SUZERAIN = b.comment("Maximum active vassal kingdoms a single suzerain may hold.")
+                .defineInRange("maxVassalsPerSuzerain", 3, 1, 10);
         b.pop();
     }
 
@@ -170,6 +190,12 @@ public final class FeudalConfig {
                 VASSAL_TRIBUTE_INTERVAL_DAYS.get(),
                 VASSAL_AUTO_DEFENSE.get(),
                 INDEPENDENCE_HOLD_DAYS.get(),
-                INDEPENDENCE_TRUCE_DAYS.get());
+                INDEPENDENCE_TRUCE_DAYS.get(),
+                DEFENSIVE_PACT_DURATION_DAYS.get(),
+                DEFENSIVE_PACT_MIN_RELATION.get(),
+                MAX_DEFENSIVE_PACTS_PER_KINGDOM.get(),
+                DIPLOMATIC_PROPOSAL_EXPIRY_DAYS.get(),
+                VASSAL_OFFER_MIN_RELATION.get(),
+                MAX_VASSALS_PER_SUZERAIN.get());
     }
 }
