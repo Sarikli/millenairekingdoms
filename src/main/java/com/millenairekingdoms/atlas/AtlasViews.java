@@ -321,11 +321,17 @@ public final class AtlasViews {
             out.putUUID("capitalId", k.capital());
             var ruler = data.ruler(id);
             out.putString("ruler", ruler == null ? "" : ruler.lastKnownName());
-            var war = data.activeWar(id);
-            out.putBoolean("war", war != null);
-            if (war != null) {
-                var other = war.attackerKingdom().equals(id) ? war.defenderKingdom() : war.attackerKingdom();
-                out.putString("opponent", data.kingdom(other).name());
+            var wars = data.activeWars(id);
+            out.putBoolean("war", !wars.isEmpty());
+            if (!wars.isEmpty()) {
+                String opponents = wars.stream()
+                        .map(w -> w.attackerKingdom().equals(id) ? w.defenderKingdom() : w.attackerKingdom())
+                        .map(data::kingdom)
+                        .filter(Objects::nonNull)
+                        .map(KingdomSavedData.Kingdom::name)
+                        .distinct()
+                        .collect(java.util.stream.Collectors.joining(", "));
+                out.putString("opponent", opponents);
             }
             out.putInt("memberCount", data.members(id).size());
             var visible = data.members(id)

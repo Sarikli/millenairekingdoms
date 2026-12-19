@@ -202,8 +202,7 @@ public final class VassalService {
             boolean canSettle = heldDays >= settings.independenceHoldDays()
                     && unbreached
                     && idleDays >= minIdle
-                    && kingdomData.activeConquests(war.attackerKingdom()) == 0
-                    && kingdomData.activeConquests(war.defenderKingdom()) == 0;
+                    && !kingdomData.hasActiveConquestInWar(war.id());
             if (canSettle) {
                 try {
                     kingdomData.peace(war.id(), KingdomSavedData.NPC_PEACE_REASON, settings.independenceTruceDays());
@@ -224,7 +223,7 @@ public final class VassalService {
         feudalData.removeClaim(war.attackerKingdom(), war.defenderKingdom());
         Kingdom suzerain = kingdomData == null ? null : kingdomData.kingdom(war.attackerKingdom());
         Kingdom vassal = kingdomData == null ? null : kingdomData.kingdom(war.defenderKingdom());
-        if (level != null && vassal != null && suzerain != null) {
+        if (level != null && vassal != null && !vassal.fallen() && suzerain != null) {
             int truceDays = cfg == null ? FeudalConfig.Settings.DEFAULT.independenceTruceDays()
                     : cfg.independenceTruceDays();
             Component alert = Component.translatableWithFallback("millenairekingdoms.feudal.independence_won",

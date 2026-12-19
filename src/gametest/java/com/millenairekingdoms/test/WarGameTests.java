@@ -55,13 +55,20 @@ public final class WarGameTests {
         d.setActive(b.id(), true);
         var war = d.declareWar(a.id(), b.id(), 0);
         CompoundTag before = save(d, h);
-        rejected(h, () -> d.declareWar(c.id(), a.id(), 1));
-        rejected(h, () -> d.declareWar(b.id(), c.id(), 1));
+        rejected(h, () -> d.declareWar(a.id(), b.id(), 1));
         rejected(h, () -> d.declareWar(b.id(), a.id(), 1));
         rejected(h, () -> d.setActive(a.id(), false));
         rejected(h, () -> d.peace(UUID.randomUUID()));
         h.assertTrue(before.equals(save(d, h)), "Rejected operations do not partially alter state");
+        var warCA = d.declareWar(c.id(), a.id(), 1);
+        var warBC = d.declareWar(b.id(), c.id(), 2);
+        h.assertTrue(d.activeWars(a.id()).size() == 2 && d.activeWarBetween(a.id(), c.id()).equals(warCA)
+                        && d.activeWarBetween(b.id(), c.id()).equals(warBC),
+                "Distinct opponent pairs can be active concurrently");
         d.peace(war.id());
+        rejected(h, () -> d.setActive(a.id(), false));
+        d.peace(warCA.id());
+        d.peace(warBC.id());
         d.setActive(a.id(), false);
         h.succeed();
     }
@@ -220,7 +227,8 @@ public final class WarGameTests {
         var wars = overlap.getList("wars", Tag.TAG_COMPOUND);
         CompoundTag extra = wars.getCompound(0).copy();
         extra.putUUID("id", UUID.randomUUID());
-        extra.putUUID("defenderKingdom", c.id());
+        extra.putUUID("attackerKingdom", b.id());
+        extra.putUUID("defenderKingdom", a.id());
         wars.add(extra);
         rejected(h, () -> KingdomSavedData.load(overlap, h.getLevel().registryAccess()));
         CompoundTag missing = save(d, h);
@@ -340,6 +348,127 @@ public final class WarGameTests {
         }
         h.succeed();
     }
+    @GameTest(templateNamespace = NS, template = "empty")
+    public static void multiWarCollapsePartitionAndPerSourceConcurrentOrders(GameTestHelper h) {
+        var d = new KingdomSavedData();
+        var a = create(d);
+        var b = create(d);
+        var c = create(d);
+        var e = create(d);
+        UUID aSrc2 = UUID.randomUUID();
+        UUID bv1 = UUID.randomUUID();
+        UUID bv2 = UUID.randomUUID();
+        UUID cv1 = UUID.randomUUID();
+        UUID cv2 = UUID.randomUUID();
+        d.attach(a.id(), aSrc2);
+        d.attach(b.id(), bv1);
+        d.attach(b.id(), bv2);
+        d.attach(c.id(), cv1);
+        d.attach(c.id(), cv2);
+
+        // Multi-war offensive campaigns and independent per-war peace blocking.
+        var warAB = d.declareWar(a.id(), b.id(), 10);
+        var warAC = d.declareWar(a.id(), c.id(), 11);
+        h.assertTrue(warAB.id().equals(d.campaignFor(a.id(), bv1).warId())
+                        && warAC.id().equals(d.campaignFor(a.id(), cv1).warId()),
+                "campaignFor resolves the specific active war for each defender");
+
+        var raidAC = d.begin(a.capital(), cv1, 12, null);
+        rejected(h, () -> d.peace(warAC.id()));
+        // Concurrent per-source raid orders: aSrc2 can order against cv2 while a.capital() fights cv1.
+        var order1 = d.addOrder(a.id(), cv2, aSrc2, null, 13, 13, 200);
+        rejected(h, () -> d.addOrder(a.id(), bv1, aSrc2, null, 13, 13, 200));
+        rejected(h, () -> d.addOrder(a.id(), cv2, a.capital(), null, 13, 13, 200));
+        rejected(h, () -> d.addOrder(a.id(), bv1, null, null, 13, 13, 200));
+        var loadedOrders = KingdomSavedData.load(save(d, h), h.getLevel().registryAccess());
+        h.assertTrue(loadedOrders.ordersOf(a.id()).size() == 1 && loadedOrders.order(order1.id()) != null,
+                "Per-source order survives roundtrip");
+        d.removeOrder(order1.id());
+
+        // Peace on warAB is NOT blocked by an active raid on warAC.
+        d.peace(warAB.id(), KingdomSavedData.PEACE_REASON, 0);
+        h.assertTrue(d.war(warAB.id()).status() == KingdomSavedData.WarStatus.PEACE
+                        && d.war(warAC.id()).status() == KingdomSavedData.WarStatus.ACTIVE,
+                "Active raid on front AC does not block peace on front AB");
+        d.finish(raidAC, KingdomSavedData.Outcome.LOST);
+        // Two distinct ready sources can hold concurrent waiting orders against two distinct targets.
+        var oA1 = d.addOrder(a.id(), cv1, a.capital(), null, 14, 14, 200);
+        var oA2 = d.addOrder(a.id(), cv2, aSrc2, null, 14, 14, 200);
+        h.assertTrue(d.ordersOf(a.id()).size() == 2, "Two distinct sources hold concurrent waiting orders");
+        var reloadedTwo = KingdomSavedData.load(save(d, h), h.getLevel().registryAccess());
+        h.assertTrue(reloadedTwo.ordersOf(a.id()).size() == 2 && reloadedTwo.order(oA1.id()) != null
+                        && reloadedTwo.order(oA2.id()) != null,
+                "Concurrent waiting orders survive roundtrip");
+        d.peace(warAC.id(), KingdomSavedData.PEACE_REASON, 0);
+        h.assertTrue(d.ordersOf(a.id()).isEmpty(), "Peace clears all orders bound to that war");
+
+        // Partition B's 2 outer villages between A and E, leaving B with 0 outer villages -> capital opens to A and E
+        // (capitalHeld > 0) while C (capitalHeld == 0) cannot attack B's capital.
+        var wAB = d.declareWar(a.id(), b.id(), 20);
+        var wEB = d.declareWar(e.id(), b.id(), 21);
+        var wCB = d.declareWar(c.id(), b.id(), 21);
+        for (int i = 0; i < 2; i++) {
+            var r1 = d.begin(a.capital(), bv1, 22 + i, null);
+            d.recordVictory(r1);
+            d.finish(r1, KingdomSavedData.Outcome.LOST);
+            var r2 = d.begin(e.capital(), bv2, 24 + i, null);
+            d.recordVictory(r2);
+            d.finish(r2, KingdomSavedData.Outcome.LOST);
+        }
+        h.assertTrue(a.id().equals(d.owner(bv1)) && e.id().equals(d.owner(bv2))
+                        && d.capitalOpen(wAB) && d.capitalOpen(wEB) && !d.capitalOpen(wCB),
+                "Partitioning all outer villages opens defender capital only to attackers holding initial territory");
+        for (int i = 0; i < 2; i++) {
+            var capRaid = d.begin(a.capital(), b.capital(), 30 + i, null);
+            h.assertTrue(d.recordVictory(capRaid), "A assaults B's capital");
+            d.finish(capRaid, KingdomSavedData.Outcome.LOST);
+        }
+        h.assertTrue(d.kingdom(b.id()).fallen() && wAB.id().equals(d.kingdom(b.id()).fallenInWar())
+                        && d.war(wAB.id()).status() == KingdomSavedData.WarStatus.CONQUERED
+                        && d.war(wEB.id()).status() == KingdomSavedData.WarStatus.PEACE
+                        && KingdomSavedData.BELLIGERENT_FALLEN_REASON.equals(d.war(wEB.id()).endReason())
+                        && d.war(wCB.id()).status() == KingdomSavedData.WarStatus.PEACE
+                        && KingdomSavedData.BELLIGERENT_FALLEN_REASON.equals(d.war(wCB.id()).endReason()),
+                "Collapsing B closes other active wars atomically as BELLIGERENT_FALLEN");
+
+        // Collapse C via A (holding 2 of 3 outer villages) while E has an in-flight raid on cv3.
+        UUID cv3 = UUID.randomUUID();
+        d.attach(c.id(), cv3);
+        var wAC2 = d.declareWar(a.id(), c.id(), 40);
+        var wEC2 = d.declareWar(e.id(), c.id(), 41);
+        for (UUID target : java.util.List.of(cv1, cv2)) {
+            for (int i = 0; i < 2; i++) {
+                var r = d.begin(a.capital(), target, 42 + i, null);
+                d.recordVictory(r);
+                d.finish(r, KingdomSavedData.Outcome.LOST);
+            }
+        }
+        h.assertTrue(d.capitalHeld(wAC2) == 2 && d.capitalOpen(wAC2), "A reaches 60% against C");
+        var eInFlight = d.begin(e.capital(), cv3, 50, null);
+        var cCap1 = d.begin(a.capital(), c.capital(), 51, null);
+        h.assertTrue(d.recordVictory(cCap1), "A first capital win against C");
+        d.finish(cCap1, KingdomSavedData.Outcome.LOST);
+        var cCap2 = d.begin(a.capital(), c.capital(), 52, null);
+        h.assertTrue(d.recordVictory(cCap2), "A captures C's capital");
+        h.assertTrue(d.kingdom(c.id()).fallen() && wAC2.id().equals(d.kingdom(c.id()).fallenInWar())
+                        && d.war(wAC2.id()).status() == KingdomSavedData.WarStatus.CONQUERED
+                        && d.war(wEC2.id()).status() == KingdomSavedData.WarStatus.PEACE
+                        && KingdomSavedData.BELLIGERENT_FALLEN_REASON.equals(d.war(wEC2.id()).endReason()),
+                "Collapsing C closes secondary war wEC2 atomically as BELLIGERENT_FALLEN");
+        d.finish(cCap2, KingdomSavedData.Outcome.LOST);
+        var loadedMidCollapse = KingdomSavedData.load(save(d, h), h.getLevel().registryAccess());
+        h.assertTrue(loadedMidCollapse.war(wEC2.id()).status() == KingdomSavedData.WarStatus.PEACE
+                        && loadedMidCollapse.raid(cv3) != null,
+                "Save with in-flight raid from BELLIGERENT_FALLEN war reloads cleanly");
+        h.assertTrue(d.recordVictory(eInFlight)
+                        && d.receipt(eInFlight.id()).outcome() == KingdomSavedData.Outcome.INVALIDATED,
+                "In-flight raid of collapsed belligerent invalidates cleanly on victory");
+        d.finish(eInFlight, KingdomSavedData.Outcome.LOST);
+        var loadedAfter = KingdomSavedData.load(save(d, h), h.getLevel().registryAccess());
+        h.assertTrue(loadedAfter.activeRaids().isEmpty(), "Post-cleanup state reloads cleanly");
+        h.succeed();
+    }
+
     private static KingdomSavedData.Kingdom create(KingdomSavedData d) {
         return d.create("War test " + UUID.randomUUID(), UUID.randomUUID());
     }

@@ -46,8 +46,18 @@ public final class KingdomCommands {
                             var war = PoliticsService.declareWar(p, StringArgumentType.getString(c, "target"));
                             reply(p, com.millenairekingdoms.localization.PublicText.of("%s declared war on %s.", name(p, war.attackerKingdom()), name(p, war.defenderKingdom())));
                         }))))
-                        .then(Commands.literal("peace").executes(c -> run(c, p -> reply(p,
-                                PoliticsService.peace(p) == PoliticsService.PeaceResult.MADE ? com.millenairekingdoms.localization.PublicText.of("Peace made.") : com.millenairekingdoms.localization.PublicText.of("Peace offered; the attacking ruler must accept."))))))
+                        .then(Commands.literal("peace")
+                                .executes(c -> run(c, p -> reply(p,
+                                        PoliticsService.peace(p, null) == PoliticsService.PeaceResult.MADE
+                                                ? com.millenairekingdoms.localization.PublicText.of("Peace made.")
+                                                : com.millenairekingdoms.localization.PublicText.of(
+                                                          "Peace offered; the attacking ruler must accept."))))
+                                .then(target().executes(c -> run(c, p -> reply(p,
+                                        PoliticsService.peace(p, StringArgumentType.getString(c, "target"))
+                                                        == PoliticsService.PeaceResult.MADE
+                                                ? com.millenairekingdoms.localization.PublicText.of("Peace made.")
+                                                : com.millenairekingdoms.localization.PublicText.of(
+                                                          "Peace offered; the attacking ruler must accept.")))))))
                 .then(Commands.literal("join").then(target().executes(c -> run(c, p -> reply(p,
                         PoliticsService.join(p, StringArgumentType.getString(c, "target")) == PoliticsService.JoinResult.JOINED ? com.millenairekingdoms.localization.PublicText.of("The village joined the kingdom.") : com.millenairekingdoms.localization.PublicText.of("Application sent; the kingdom's ruler decides."))))))
                 .then(Commands.literal("accept").then(PoliticalArguments.villageArgument("village").executes(c -> run(c, p -> reply(p,
@@ -59,9 +69,17 @@ public final class KingdomCommands {
                         com.millenairekingdoms.localization.PublicText.of("You founded and rule %s.", PoliticsService.found(p, StringArgumentType.getString(c, "name")).name()))))))
                 .then(Commands.literal("raid")
                         .then(Commands.literal("status").executes(c -> run(c, KingdomCommands::raidStatus)))
-                        .then(Commands.literal("cancel").executes(c -> run(c, p -> {
-                            RaidOrderService.cancel(p); reply(p, com.millenairekingdoms.localization.PublicText.of("The waiting conquest raid was called off."));
-                        })))
+                        .then(Commands.literal("cancel")
+                                .executes(c -> run(c, p -> {
+                                    RaidOrderService.cancel(p, null);
+                                    reply(p, com.millenairekingdoms.localization.PublicText.of(
+                                            "The waiting conquest raid was called off."));
+                                }))
+                                .then(PoliticalArguments.villageArgument("target").executes(c -> run(c, p -> {
+                                    RaidOrderService.cancel(p, PoliticalArguments.village(c, "target"));
+                                    reply(p, com.millenairekingdoms.localization.PublicText.of(
+                                            "The waiting conquest raid was called off."));
+                                }))))
                         .then(PoliticalArguments.villageArgument("target")
                                 .executes(c -> run(c, p -> raid(p, PoliticalArguments.village(c, "target"), null)))
                                 .then(PoliticalArguments.villageArgument("source")
@@ -145,8 +163,8 @@ public final class KingdomCommands {
     private static void raidStatus(ServerPlayer p) {
         var data = KingdomSavedData.get(p.serverLevel());
         var kingdom = PoliticsService.ruledKingdom(p);
-        var order = data.orderOf(kingdom.id());
-        if (order != null)
+        var orders = data.ordersOf(kingdom.id());
+        for (var order : orders)
             reply(p,
                     com.millenairekingdoms.localization.PublicText.of("Waiting order against %s%s",
                             villageName(p, order.target()),
@@ -163,7 +181,7 @@ public final class KingdomCommands {
                                 com.millenairekingdoms.localization.PublicText.of("Raid under way: %s -> %s | %s/%s",
                                         villageName(p, r.attacker()), villageName(p, r.target()),
                                         data.wins(r.campaign()), KingdomSavedData.requiredWins(r.campaign()))));
-        if (order == null && data.activeConquests(kingdom.id()) == 0)
+        if (orders.isEmpty() && data.activeConquests(kingdom.id()) == 0)
             reply(p, com.millenairekingdoms.localization.PublicText.of("No conquest raid under way."));
     }
 

@@ -3,8 +3,10 @@ package com.millenairekingdoms.kingdom;
 import com.millenairekingdoms.conquest.ConquestSavedData;
 import java.nio.file.Files;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -51,7 +53,10 @@ public final class KingdomSavedData extends SavedData {
     public static final String RULER_PEACE_REASON = "RULER_PEACE";
     /** Peace decided by an NPC-governed attacking kingdom (stage 6.2). */
     public static final String NPC_PEACE_REASON = "NPC_PEACE";
-    static final Set<String> PEACE_REASONS = Set.of(PEACE_REASON, RULER_PEACE_REASON, NPC_PEACE_REASON);
+    /** Other active wars of a kingdom that collapsed when its capital fell in another war. */
+    public static final String BELLIGERENT_FALLEN_REASON = "BELLIGERENT_FALLEN";
+    static final Set<String> PEACE_REASONS =
+            Set.of(PEACE_REASON, RULER_PEACE_REASON, NPC_PEACE_REASON, BELLIGERENT_FALLEN_REASON);
     /** Conquest raid days are kept this long for cooldowns (the configurable cooldown is at most 60 days). */
     public static final int RAID_DAY_MEMORY = 60;
 
@@ -241,7 +246,8 @@ public final class KingdomSavedData extends SavedData {
                 c.put(id, clock != null ? clock : new WarClock(today(), today()));
             });
             Map<UUID, RaidOrder> orders = new HashMap<>();
-            Set<UUID> orderingKingdoms = new HashSet<>(), targets = new HashSet<>();
+            Set<UUID> sources = new HashSet<>(), targets = new HashSet<>(),
+                      kingdomsWithAnyOrder = new HashSet<>(), kingdomsWithNullSource = new HashSet<>();
             this.orders.forEach((id, x) -> {
                 check(id.equals(x.id) && x.kingdom != null && x.target != null && !x.target.equals(x.source)
                                 && x.issuedGameTime >= 0 && x.dueGameTime >= x.issuedGameTime
@@ -257,8 +263,15 @@ public final class KingdomSavedData extends SavedData {
                                                 && war.defenderKingdom.equals(owner));
                 if (!valid)
                     return;
-                check(orderingKingdoms.add(x.kingdom) && targets.add(x.target),
-                        "Only one raid order per kingdom and per target.");
+                check(targets.add(x.target), "Only one raid order per target village.");
+                if (x.source == null) {
+                    check(kingdomsWithAnyOrder.add(x.kingdom) && kingdomsWithNullSource.add(x.kingdom),
+                            "Only one unassigned-source raid order per kingdom.");
+                } else {
+                    check(!kingdomsWithNullSource.contains(x.kingdom) && sources.add(x.source),
+                            "Only one raid order per source village.");
+                    kingdomsWithAnyOrder.add(x.kingdom);
+                }
                 orders.put(id, x);
             });
             return new Ledger(day, o, offers, joins, nextDecisionDay, t, r, c, orders);
@@ -417,7 +430,7 @@ public final class KingdomSavedData extends SavedData {
         Kingdom kingdom = kingdom(kingdomId);
         check(kingdom != null, "Unknown kingdom.");
         check(!kingdom.fallen(), "This kingdom fell when its capital was conquered and cannot be used again.");
-        check(activeWar(kingdomId) == null, "Make peace before changing a kingdom involved in an active war.");
+        check(!hasActiveWar(kingdomId), "Make peace before changing a kingdom involved in an active war.");
         check(state.active.values().stream().noneMatch(
                       r -> kingdomId.equals(owner(r.attacker)) || kingdomId.equals(owner(r.target))),
                 "Kingdom is involved in an active conquest.");
@@ -433,32 +446,68 @@ public final class KingdomSavedData extends SavedData {
     public War war(UUID id) {
         return state.wars.get(id);
     }
-    public War activeWar(UUID kingdomId) {
+    public List<War> activeWars(UUID kingdomId) {
+        if (kingdomId == null)
+            return List.of();
         return state.wars.values()
                 .stream()
                 .filter(w
                         -> w.status == WarStatus.ACTIVE
                                 && (w.attackerKingdom.equals(kingdomId) || w.defenderKingdom.equals(kingdomId)))
+                .sorted(Comparator.comparingLong(War::startGameTime).thenComparing(w -> w.id.toString()))
+                .toList();
+    }
+    public War activeWarBetween(UUID a, UUID b) {
+        if (a == null || b == null || a.equals(b))
+            return null;
+        return state.wars.values()
+                .stream()
+                .filter(w
+                        -> w.status == WarStatus.ACTIVE
+                                && ((w.attackerKingdom.equals(a) && w.defenderKingdom.equals(b))
+                                        || (w.attackerKingdom.equals(b) && w.defenderKingdom.equals(a))))
                 .findFirst()
                 .orElse(null);
     }
-    /** Independent-village conquests have no war context and do not block war or peace. */
-    private boolean hasActiveConquest(UUID kingdomId) {
+    public boolean hasActiveWar(UUID kingdomId) {
+        return !activeWars(kingdomId).isEmpty();
+    }
+    public War activeWar(UUID kingdomId) {
+        var list = activeWars(kingdomId);
+        return list.isEmpty() ? null : list.getFirst();
+    }
+    private boolean hasLegacyConquestBetween(UUID a, UUID b) {
         return state.active.values()
                 .stream()
-                .filter(r -> r.campaign == null || r.campaign.warId != null)
-                .anyMatch(r
-                        -> kingdomId.equals(owner(r.attacker)) || kingdomId.equals(owner(r.target))
-                                || (r.campaign != null && kingdomId.equals(r.campaign.attackerKingdom)));
+                .filter(r -> r.campaign == null)
+                .anyMatch(r -> {
+                    UUID ao = owner(r.attacker), to = owner(r.target);
+                    return (a.equals(ao) && b.equals(to)) || (b.equals(ao) && a.equals(to));
+                });
+    }
+    public boolean hasActiveConquestInWar(UUID warId) {
+        if (warId == null)
+            return false;
+        War war = war(warId);
+        return state.active.values().stream().anyMatch(r -> {
+            if (r.campaign != null)
+                return warId.equals(r.campaign.warId);
+            if (war == null)
+                return false;
+            UUID ao = owner(r.attacker), to = owner(r.target);
+            return (war.attackerKingdom.equals(ao) && war.defenderKingdom.equals(to))
+                    || (war.defenderKingdom.equals(ao) && war.attackerKingdom.equals(to));
+        });
     }
     public War declareWar(UUID attackerKingdom, UUID defenderKingdom, long startGameTime) {
         check(!attackerKingdom.equals(defenderKingdom), "A kingdom cannot declare war on itself.");
         check(startGameTime >= 0, "War start time cannot be negative.");
         for (UUID id : Set.of(attackerKingdom, defenderKingdom)) {
             check(kingdom(id) != null && kingdom(id).active, "Both kingdoms must exist and be active.");
-            check(activeWar(id) == null, "A kingdom can participate in only one active war.");
-            check(!hasActiveConquest(id), "Wait for existing conquest raids to finish before declaring war.");
         }
+        check(activeWarBetween(attackerKingdom, defenderKingdom) == null, "These two kingdoms are already at war.");
+        check(!hasLegacyConquestBetween(attackerKingdom, defenderKingdom),
+                "Wait for existing conquest raids between these kingdoms to finish before declaring war.");
         var initial = new HashSet<>(members(defenderKingdom));
         initial.remove(kingdom(defenderKingdom).capital);
         var war = new War(
@@ -491,7 +540,7 @@ public final class KingdomSavedData extends SavedData {
         if (war.status == WarStatus.PEACE)
             return war;
         check(war.status == WarStatus.ACTIVE, "This war already ended with a conquered capital.");
-        check(!hasActiveConquest(war.attackerKingdom) && !hasActiveConquest(war.defenderKingdom),
+        check(!hasActiveConquestInWar(warId),
                 "Conquest raids are still active; retry peace after their normal cleanup.");
         var ended = new War(war.id, war.attackerKingdom, war.defenderKingdom, war.startGameTime, WarStatus.PEACE,
                 war.initialDefenderMembers, reason);
@@ -529,7 +578,7 @@ public final class KingdomSavedData extends SavedData {
         var war = war(warId);
         check(war != null, "Unknown war.");
         check(war.status == WarStatus.ACTIVE, "Peace cession requires an active war.");
-        check(!hasActiveConquest(war.attackerKingdom) && !hasActiveConquest(war.defenderKingdom),
+        check(!hasActiveConquestInWar(warId),
                 "Conquest raids are still active; retry peace after their normal cleanup.");
         boolean validSides = (war.attackerKingdom.equals(fromKingdomId) && war.defenderKingdom.equals(toKingdomId))
                 || (war.defenderKingdom.equals(fromKingdomId) && war.attackerKingdom.equals(toKingdomId));
@@ -845,8 +894,30 @@ public final class KingdomSavedData extends SavedData {
     public RaidOrder order(UUID id) {
         return state.ledger.orders.get(id);
     }
+    public List<RaidOrder> ordersOf(UUID kingdomId) {
+        if (kingdomId == null)
+            return List.of();
+        return state.ledger.orders.values()
+                .stream()
+                .filter(o -> o.kingdom.equals(kingdomId))
+                .sorted(Comparator.comparingLong(RaidOrder::issuedGameTime).thenComparing(o -> o.id.toString()))
+                .toList();
+    }
     public RaidOrder orderOf(UUID kingdomId) {
-        return state.ledger.orders.values().stream().filter(o -> o.kingdom.equals(kingdomId)).findFirst().orElse(null);
+        var list = ordersOf(kingdomId);
+        return list.isEmpty() ? null : list.getFirst();
+    }
+    public RaidOrder orderFromSource(UUID sourceVillageId) {
+        if (sourceVillageId == null)
+            return null;
+        return state.ledger.orders.values()
+                .stream()
+                .filter(o -> sourceVillageId.equals(o.source))
+                .findFirst()
+                .orElse(null);
+    }
+    public boolean sourceBusy(UUID sourceVillageId) {
+        return sourceVillageId != null && (orderFromSource(sourceVillageId) != null || involves(sourceVillageId));
     }
     public RaidOrder orderAgainst(UUID target) {
         return state.ledger.orders.values().stream().filter(o -> o.target.equals(target)).findFirst().orElse(null);
@@ -880,10 +951,16 @@ public final class KingdomSavedData extends SavedData {
         check(orderId != null, "Order id is required.");
         check(gameTime >= 0 && dueGameTime >= gameTime && expiresGameTime >= dueGameTime, "Invalid order times.");
         check(quotedCost >= 0 && quotedStrength >= 0, "Invalid expedition quote.");
-        check(orderOf(kingdomId) == null, "This kingdom already has a conquest raid waiting to start.");
+        if (source == null) {
+            check(ordersOf(kingdomId).isEmpty(), "This kingdom already has a conquest raid waiting to start.");
+        } else {
+            check(kingdomId.equals(owner(source)), "The raiding village must belong to the kingdom.");
+            check(!sourceBusy(source), "This raiding village already has a conquest raid waiting or under way.");
+            check(ordersOf(kingdomId).stream().allMatch(o -> o.source != null),
+                    "This kingdom already has an unassigned conquest raid waiting to start.");
+        }
         check(orderAgainst(target) == null && !involves(target),
                 "Another conquest raid is already prepared against this village.");
-        check(source == null || kingdomId.equals(owner(source)), "The raiding village must belong to the kingdom.");
         Campaign context = campaignFor(kingdomId, target);
         check(wins(context) < requiredWins(context), "This conquest campaign is complete.");
         var order = new RaidOrder(orderId, kingdomId, target, source, context.warId, issuer, gameTime,
@@ -929,7 +1006,9 @@ public final class KingdomSavedData extends SavedData {
         return (int) war.initialDefenderMembers.stream().filter(v -> war.attackerKingdom.equals(owner(v))).count();
     }
     public boolean capitalOpen(War war) {
-        return war.status == WarStatus.ACTIVE && capitalHeld(war) >= capitalRequirement(war);
+        return war.status == WarStatus.ACTIVE
+                && (capitalHeld(war) >= capitalRequirement(war)
+                        || (members(war.defenderKingdom).size() <= 1 && capitalHeld(war) > 0));
     }
     /** Capital victories of this war only; progress from an earlier war is never counted. */
     public int capitalWins(War war) {
@@ -957,7 +1036,7 @@ public final class KingdomSavedData extends SavedData {
         if (defender == null)
             return new Campaign(kingdomId, target, revision(target), null);
         check(kingdom(defender).active, "Target kingdom is inactive.");
-        War war = activeWar(kingdomId);
+        War war = activeWarBetween(kingdomId, defender);
         check(war != null && war.attackerKingdom.equals(kingdomId) && war.defenderKingdom.equals(defender),
                 "Conquering another kingdom's village requires an ACTIVE war declared by the attacking kingdom against that kingdom.");
         if (isCapital(target))
@@ -1083,6 +1162,14 @@ public final class KingdomSavedData extends SavedData {
         wars.put(war.id,
                 new War(war.id, war.attackerKingdom, war.defenderKingdom, war.startGameTime, WarStatus.CONQUERED,
                         war.initialDefenderMembers, CONQUERED_REASON));
+        for (War other : List.copyOf(wars.values())) {
+            if (!other.id.equals(war.id) && other.status == WarStatus.ACTIVE
+                    && (other.attackerKingdom.equals(loser.id) || other.defenderKingdom.equals(loser.id))) {
+                wars.put(other.id,
+                        new War(other.id, other.attackerKingdom, other.defenderKingdom, other.startGameTime,
+                                WarStatus.PEACE, other.initialDefenderMembers, BELLIGERENT_FALLEN_REASON));
+            }
+        }
     }
     public void finish(Raid raid, Outcome otherwise) {
         Raid current = state.active.get(raid.target);

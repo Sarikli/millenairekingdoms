@@ -115,12 +115,18 @@ public final class KingdomsCommands {
                     var data = data(c); var level = c.getSource().getLevel(); var k = data.kingdom(PoliticalArguments.kingdom(c, "kingdom"));
                     if (k == null) throw new IllegalArgumentException("Unknown kingdom.");
                     var s = com.millenairekingdoms.autonomy.AutonomyConfig.current();
-                    var war = data.activeWar(k.id());
-                    boolean attacking = war != null && war.attackerKingdom().equals(k.id());
+                    var activeWars = data.activeWars(k.id());
+                    var offensiveWars = activeWars.stream().filter(w -> w.attackerKingdom().equals(k.id())).toList();
+                    boolean attacking = !offensiveWars.isEmpty();
                     reply(c, com.millenairekingdoms.autonomy.RoyalInvestmentPolicy.describe(com.millenairekingdoms.autonomy.RoyalInvestmentPolicy.context(level,data,k,k.capital())));
-                    var targets = attacking ? com.millenairekingdoms.autonomy.AutonomyService.warTargets(data, war)
+                    var targets = attacking
+                            ? offensiveWars.stream()
+                                    .flatMap(w -> com.millenairekingdoms.autonomy.AutonomyService.warTargets(data, w).stream())
+                                    .distinct()
+                                    .sorted()
+                                    .toList()
                             : com.millenairekingdoms.autonomy.AutonomyService.hostileIndependents(level, data, k, s);
-                    reply(c, com.millenairekingdoms.localization.PublicText.of("%s | npc=%s | %s | order=%s | raids=%s | targets=%s", k.name(), data.npcGoverned(k.id()), (war == null ? com.millenairekingdoms.localization.PublicText.of("at peace") : attacking ? com.millenairekingdoms.localization.PublicText.of("attacking") : com.millenairekingdoms.localization.PublicText.of("defending")), (data.orderOf(k.id()) != null), data.activeConquests(k.id()), targets.size()));
+                    reply(c, com.millenairekingdoms.localization.PublicText.of("%s | npc=%s | %s | order=%s | raids=%s | targets=%s", k.name(), data.npcGoverned(k.id()), (activeWars.isEmpty() ? com.millenairekingdoms.localization.PublicText.of("at peace") : attacking ? com.millenairekingdoms.localization.PublicText.of("attacking") : com.millenairekingdoms.localization.PublicText.of("defending")), (!data.ordersOf(k.id()).isEmpty()), data.activeConquests(k.id()), targets.size()));
                     for (UUID t : targets) {
                         var tv = com.millenairekingdoms.politics.PoliticsService.village(level, t);
                         if (tv == null) { reply(c, com.millenairekingdoms.localization.PublicText.of("  %s unknown", t)); continue; }

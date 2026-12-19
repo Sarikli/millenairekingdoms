@@ -94,8 +94,8 @@ public final class Military {
                 .stream()
                 .map(id -> PoliticsService.village(level, id))
                 .filter(v
-                        -> v != null && !v.getId().equals(target.getId()) && problem(v, target) == null
-                                && !target.getId().equals(v.getParentVillageId())
+                        -> v != null && !v.getId().equals(target.getId()) && !data.sourceBusy(v.getId().uuid())
+                                && problem(v, target) == null && !target.getId().equals(v.getParentVillageId())
                                 && !v.getId().equals(target.getParentVillageId()))
                 .min(Comparator.comparingInt((Village v) -> - v.getVillageRaidingStrength())
                                 .thenComparingDouble(v -> v.getCenter().distSqr(target.getCenter())))
@@ -110,5 +110,27 @@ public final class Military {
                 return true;
         }
         return false;
+    }
+
+    /** Count of member villages free of pending orders and active raids that can launch a raid now. */
+    public static int readySourceCount(ServerLevel level, KingdomSavedData data, UUID kingdom) {
+        int count = 0;
+        for (UUID member : data.members(kingdom)) {
+            Village v = PoliticsService.village(level, member);
+            if (v != null && carriesRaids(v) && !busy(v) && !data.sourceBusy(member) && availableRaiders(v) > 0)
+                count++;
+        }
+        return count;
+    }
+
+    /** Total member villages capable of fielding living raiders at home (used to bound NPC multi-front wars). */
+    public static int capableSourceCount(ServerLevel level, KingdomSavedData data, UUID kingdom) {
+        int count = 0;
+        for (UUID member : data.members(kingdom)) {
+            Village v = PoliticsService.village(level, member);
+            if (v != null && carriesRaids(v) && availableRaiders(v) > 0)
+                count++;
+        }
+        return count;
     }
 }

@@ -96,7 +96,8 @@ public final class ExpeditionPricingService {
         var settings = RoyalEconomyConfig.current();
         for (UUID memberId : data.members(kingdomId)) {
             Village v = PoliticsService.village(level, memberId);
-            if (v == null || v.getId().equals(target.getId()) || Military.problem(v, target) != null
+            if (v == null || v.getId().equals(target.getId()) || data.sourceBusy(memberId)
+                    || Military.problem(v, target) != null
                     || target.getId().equals(v.getParentVillageId()) || v.getId().equals(target.getParentVillageId()))
                 continue;
             int s = v.getVillageRaidingStrength();

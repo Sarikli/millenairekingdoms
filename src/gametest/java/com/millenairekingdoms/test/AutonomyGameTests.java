@@ -164,9 +164,12 @@ public final class AutonomyGameTests {
             relation(a, c, -90);
             relation(b, c, -90);
             raider(c);
-            h.assertTrue(AutonomyService.decideWar(level, d, ka, 0, yes(), ON) == null
-                            && AutonomyService.decideWar(level, d, kc, 0, yes(), ON) == null,
-                    "One active war per kingdom, attacker and defender alike");
+            h.assertTrue(AutonomyService.decideWar(level, d, ka, 0, yes(), ON) == null,
+                    "A 1-village NPC kingdom does not open a second front");
+            var secondFront = AutonomyService.decideWar(level, d, kc, 0, yes(), ON);
+            h.assertTrue(secondFront != null,
+                    "An unengaged hostile third kingdom can open a second front");
+            d.peace(secondFront.id(), KingdomSavedData.NPC_PEACE_REASON, 0);
             d.peace(war.id(), KingdomSavedData.NPC_PEACE_REASON, 10);
             h.assertTrue(d.truceUntil(ka.id(), kb.id()) == 10, "6. Peace starts a ten-day truce");
             relation(a, c, 0);
@@ -493,9 +496,14 @@ public final class AutonomyGameTests {
             var war = d.declareWar(ka.id(), kb.id(), 1);
             var warOrder = d.addOrder(ka.id(), id(member), id(source), null, 1, 1, 100);
             h.assertTrue(warOrder.warId().equals(war.id()), "Order bound to the war");
-            rejected(h, () -> d.addOrder(ka.id(), id(b), null, null, 1, 1, 100)); // One order per kingdom.
+            rejected(h, () -> d.addOrder(ka.id(), id(b), null, null, 1, 1, 100)); // Unassigned source rejected.
+            rejected(h, () -> d.addOrder(ka.id(), id(free), id(source), null, 1, 1, 100)); // Same source rejected.
+            var secondOrder = d.addOrder(ka.id(), id(free), id(a), null, 1, 1, 100); // Distinct source allowed.
+            h.assertTrue(d.ordersOf(ka.id()).size() == 2, "Distinct ready sources can hold concurrent orders");
             d.peace(war.id(), KingdomSavedData.NPC_PEACE_REASON, 0);
-            h.assertTrue(d.order(warOrder.id()) == null, "14. Peace drops the war's orders");
+            h.assertTrue(d.order(warOrder.id()) == null && d.order(secondOrder.id()) == null
+                            && d.ordersOf(ka.id()).isEmpty(),
+                    "14. Peace drops the war's orders");
             rejected(h,
                     ()
                             -> d.addOrder(ka.id(), id(member), null, null, 1, 1,

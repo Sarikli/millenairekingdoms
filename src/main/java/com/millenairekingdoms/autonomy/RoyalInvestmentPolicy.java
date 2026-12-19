@@ -31,24 +31,27 @@ public final class RoyalInvestmentPolicy {
             ServerLevel level, KingdomSavedData data, KingdomSavedData.Kingdom kingdom, UUID village) {
         if (!kingdom.id().equals(data.owner(village)))
             throw new IllegalArgumentException("Investment context requires a current member village");
-        var war = data.activeWar(kingdom.id());
+        var wars = data.activeWars(kingdom.id());
         var own = PoliticsService.village(level, village);
         boolean threatened = false;
-        if (war != null && own != null) {
-            var enemy = war.attackerKingdom().equals(kingdom.id()) ? war.defenderKingdom() : war.attackerKingdom();
+        if (!wars.isEmpty() && own != null) {
             long radius = AutonomyService.joinRadius();
-            for (var member : data.members(enemy)) {
-                var other = PoliticsService.village(level, member);
-                if (other != null
-                        && Math.hypot((double) own.getCenter().getX() - other.getCenter().getX(),
-                                   (double) own.getCenter().getZ() - other.getCenter().getZ())
-                                <= radius) {
-                    threatened = true;
-                    break;
+            outer:
+            for (var war : wars) {
+                var enemy = war.attackerKingdom().equals(kingdom.id()) ? war.defenderKingdom() : war.attackerKingdom();
+                for (var member : data.members(enemy)) {
+                    var other = PoliticsService.village(level, member);
+                    if (other != null
+                            && Math.hypot((double) own.getCenter().getX() - other.getCenter().getX(),
+                                       (double) own.getCenter().getZ() - other.getCenter().getZ())
+                                    <= radius) {
+                        threatened = true;
+                        break outer;
+                    }
                 }
             }
         }
-        return new Context(KingdomPersonality.forCapital(level, kingdom), war != null, threatened);
+        return new Context(KingdomPersonality.forCapital(level, kingdom), !wars.isEmpty(), threatened);
     }
     public static int weight(Context context, Role role, RoyalNpcConfig.Weights settings) {
         return weight(context.profile().category(), role, context.war(), context.threatened(), settings);

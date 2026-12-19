@@ -142,13 +142,13 @@ public final class KingdomScreens {
                 Integer relation = AutonomyService.relation(level, focus, k);
                 if (relation != null)
                     e.putInt("relation", relation);
-                var war = data.activeWar(focus.id());
-                if (war != null && (war.attackerKingdom().equals(k.id()) || war.defenderKingdom().equals(k.id())))
+                var war = data.activeWarBetween(focus.id(), k.id());
+                if (war != null)
                     e.putString("war", war.attackerKingdom().equals(focus.id()) ? "attacking" : "defending");
                 long truce = data.truceUntil(focus.id(), k.id());
                 if (truce >= 0)
                     e.putLong("truce", truce);
-                if (data.activeWar(k.id()) != null)
+                if (data.hasActiveWar(k.id()))
                     e.putBoolean("atWar", true);
                 if (feudal != null) {
                     var focusContract = com.millenairekingdoms.feudal.VassalService.activeContract(
@@ -333,13 +333,15 @@ public final class KingdomScreens {
     private static ListTag targets(ServerPlayer player, ServerLevel level, KingdomSavedData data, Kingdom k) {
         Village capital = PoliticsService.village(level, k.capital());
         List<Village> candidates = new ArrayList<>();
-        var war = data.activeWar(k.id());
-        if (war != null && war.attackerKingdom().equals(k.id()))
-            data.members(war.defenderKingdom()).forEach(id -> {
-                Village v = PoliticsService.village(level, id);
-                if (v != null)
-                    candidates.add(v);
-            });
+        for (var war : data.activeWars(k.id())) {
+            if (war.attackerKingdom().equals(k.id())) {
+                data.members(war.defenderKingdom()).forEach(id -> {
+                    Village v = PoliticsService.village(level, id);
+                    if (v != null)
+                        candidates.add(v);
+                });
+            }
+        }
         if (capital != null) {
             long radius = AutonomyService.joinRadius();
             VillageSavedData.get(level)

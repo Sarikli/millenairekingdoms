@@ -274,9 +274,9 @@ public final class StrategicBattleService {
         }
         if (RaidOrderService.cooldownLeft(data, order.target(), AutonomyConfig.current()) > 0)
             return "Existing military cooldown has not expired";
-        if (data.activeConquests(order.kingdom()) > 0
-                || defender != null && (data.activeConquests(defender) > 0 || data.orderOf(defender) != null))
-            return "A kingdom has an incompatible military commitment";
+        if (data.involves(order.source()) || data.involves(order.target())
+                || data.orderAgainst(order.source()) != null || data.orderFromSource(order.target()) != null)
+            return "A village has an incompatible military commitment";
         if (source.getTownhall() == null || target.getTownhall() == null || source.getOwnerUUID() != null
                 || target.getOwnerUUID() != null)
             return "Native capital/local government eligibility changed";

@@ -386,7 +386,7 @@ public final class RaidOrderService {
                 data.campaignFor(kingdom.id(), targetId); // War, capital and campaign rules, with their own messages.
         KingdomException.check(data.wins(campaign) < KingdomSavedData.requiredWins(campaign),
                 "millenairekingdoms.raid.complete", "This conquest campaign is complete.");
-        KingdomException.check(data.orderOf(kingdom.id()) == null && data.activeConquests(kingdom.id()) == 0,
+        KingdomException.check(data.ordersOf(kingdom.id()).stream().allMatch(o -> o.source() != null),
                 "millenairekingdoms.raid.kingdom_busy",
                 "Your kingdom already has a conquest raid under way; wait until it ends.");
         KingdomException.check(
@@ -400,6 +400,8 @@ public final class RaidOrderService {
             Village source = PoliticsService.village(level, sourceId);
             KingdomException.check(source != null && kingdom.id().equals(data.owner(sourceId)),
                     "millenairekingdoms.raid.foreign_source", "The raiding village must belong to your kingdom.");
+            KingdomException.check(!data.sourceBusy(sourceId), "millenairekingdoms.raid.source_busy",
+                    "%s already has a conquest raid waiting or under way.", PoliticsService.name(source));
             String problem = Military.problem(source, target);
             KingdomException.check(problem == null, "millenairekingdoms.raid.source_not_ready", "%s is not ready: %s.",
                     PoliticsService.name(source), problem);
@@ -413,12 +415,22 @@ public final class RaidOrderService {
 
     /** Updates whether a waiting player order resolves automatically when arriving at an unloaded target. */
     public static boolean setAutoResolve(ServerPlayer player, boolean autoResolve) {
+        return setAutoResolve(player, null, autoResolve);
+    }
+
+    public static boolean setAutoResolve(ServerPlayer player, UUID idOrTarget, boolean autoResolve) {
         var data = KingdomSavedData.get(player.serverLevel());
         Kingdom kingdom = PoliticsService.ruledKingdom(player);
-        RaidOrder order = data.orderOf(kingdom.id());
-        KingdomException.check(order != null && !order.byNpc(), "millenairekingdoms.raid.no_order",
+        List<RaidOrder> matching = data.ordersOf(kingdom.id())
+                .stream()
+                .filter(o -> !o.byNpc())
+                .filter(o -> idOrTarget == null || idOrTarget.equals(o.id()) || idOrTarget.equals(o.target()))
+                .toList();
+        KingdomException.check(!matching.isEmpty(), "millenairekingdoms.raid.no_order",
                 "Your kingdom has no conquest raid waiting.");
-        data.setOrderAutoResolve(order.id(), autoResolve);
+        for (RaidOrder order : matching) {
+            data.setOrderAutoResolve(order.id(), autoResolve);
+        }
         return autoResolve;
     }
 
@@ -508,10 +520,21 @@ public final class RaidOrderService {
 
     /** The ruler cancels the kingdom's waiting order, refunding any upfront expedition fee. */
     public static RaidOrder cancel(ServerPlayer player) {
+        return cancel(player, null);
+    }
+
+    public static RaidOrder cancel(ServerPlayer player, UUID idOrTargetOrSource) {
         var level = player.serverLevel();
         var data = KingdomSavedData.get(level);
         Kingdom kingdom = PoliticsService.ruledKingdom(player);
-        RaidOrder order = data.orderOf(kingdom.id());
+        List<RaidOrder> orders = data.ordersOf(kingdom.id());
+        RaidOrder order = idOrTargetOrSource == null
+                ? (orders.isEmpty() ? null : orders.getLast())
+                : orders.stream()
+                          .filter(o -> idOrTargetOrSource.equals(o.id()) || idOrTargetOrSource.equals(o.target())
+                                  || idOrTargetOrSource.equals(o.source()))
+                          .findFirst()
+                          .orElse(null);
         KingdomException.check(
                 order != null, "millenairekingdoms.raid.no_order", "Your kingdom has no conquest raid waiting.");
         data.removeOrder(order.id());

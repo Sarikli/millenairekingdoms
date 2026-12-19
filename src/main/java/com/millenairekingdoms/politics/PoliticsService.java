@@ -7,6 +7,7 @@ import com.millenairekingdoms.kingdom.KingdomSavedData.Kingdom;
 import com.millenairekingdoms.kingdom.KingdomSavedData.War;
 import com.millenairekingdoms.util.KingdomException;
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -215,15 +216,33 @@ public final class PoliticsService {
      * relations are better than BAD, a ruled attacker receives an offer that its ruler accepts with the same command.
      */
     public static PeaceResult peace(ServerPlayer player) {
+        return peace(player, null);
+    }
+    public static PeaceResult peace(ServerPlayer player, String targetText) {
         ServerLevel level = player.serverLevel();
         var data = data(level);
         Kingdom kingdom = ruledKingdom(player);
-        War war = data.activeWar(kingdom.id());
-        check(war != null, "not_at_war", "%s is not at war.", kingdom.name());
-        Kingdom attacker = data.kingdom(war.attackerKingdom()), defender = data.kingdom(war.defenderKingdom());
         boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
         var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
         var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
+        War war;
+        if (targetText != null && !targetText.isBlank()) {
+            Kingdom other = resolveKingdom(data, targetText);
+            war = data.activeWarBetween(kingdom.id(), other.id());
+        } else {
+            List<War> wars = data.activeWars(kingdom.id());
+            check(!wars.isEmpty(), "not_at_war", "%s is not at war.", kingdom.name());
+            war = wars.stream()
+                    .filter(w -> feudal != null && feudal.peaceProposal(w.id()) != null
+                            && !feudal.peaceProposal(w.id()).proposerKingdomId().equals(kingdom.id()))
+                    .findFirst()
+                    .or(() -> wars.stream()
+                            .filter(w -> w.attackerKingdom().equals(kingdom.id()) && data.peaceOffered(w.id()))
+                            .findFirst())
+                    .orElse(wars.getFirst());
+        }
+        check(war != null, "not_at_war", "%s is not at war.", kingdom.name());
+        Kingdom attacker = data.kingdom(war.attackerKingdom()), defender = data.kingdom(war.defenderKingdom());
         boolean independenceWar = feudal != null && feudal.isIndependenceWar(war.id());
         if (feudal != null) {
             var pendingTerms = feudal.peaceProposal(war.id());
@@ -271,7 +290,7 @@ public final class PoliticsService {
                 com.millenairekingdoms.localization.PublicText.of("%s%s offers peace. ", TAG, defender.name())
                         .withStyle(ChatFormatting.GOLD)
                         .append(button(com.millenairekingdoms.localization.PublicText.of("[Accept peace]"),
-                                "/kingdom war peace",
+                                "/kingdom war peace " + defender.id(),
                                 com.millenairekingdoms.localization.PublicText.of(
                                         "End the war with %s", defender.name()))));
         return PeaceResult.OFFERED;
@@ -483,8 +502,7 @@ public final class PoliticsService {
                         (owed > 0 ? com.millenairekingdoms.localization.PublicText.of(
                                             " | waiting for space or a loaded capital: %s", EconomyService.format(owed))
                                   : "")));
-        War war = data.activeWar(focus.id());
-        if (war != null) {
+        for (War war : data.activeWars(focus.id())) {
             boolean attacking = war.attackerKingdom().equals(focus.id());
             Kingdom other = data.kingdom(attacking ? war.defenderKingdom() : war.attackerKingdom());
             MutableComponent line =
@@ -501,7 +519,7 @@ public final class PoliticsService {
             if (isRuler)
                 line.append(button(attacking ? com.millenairekingdoms.localization.PublicText.of("[Make peace]")
                                              : com.millenairekingdoms.localization.PublicText.of("[Offer peace]"),
-                        "/kingdom war peace",
+                        "/kingdom war peace " + other.id(),
                         attacking
                                 ? com.millenairekingdoms.localization.PublicText.of("End this war")
                                 : com.millenairekingdoms.localization.PublicText.of("Ask %s for peace", other.name())));
@@ -529,8 +547,8 @@ public final class PoliticsService {
                     Integer relation = capital == null || other == null ? null : capital.getRelation(other.getId());
                     MutableComponent line = com.millenairekingdoms.localization.PublicText.of(
                             "  %s: relation %s ", k.name(), (relation == null ? "?" : relation));
-                    if (war == null && finalFocus.active() && k.active() && relation != null
-                            && data.truceUntil(finalFocus.id(), k.id()) < 0) {
+                    if (data.activeWarBetween(finalFocus.id(), k.id()) == null && finalFocus.active() && k.active()
+                            && relation != null && data.truceUntil(finalFocus.id(), k.id()) < 0) {
                         if (isRuler)
                             line.append(button(com.millenairekingdoms.localization.PublicText.of("[Declare war]"),
                                     "/kingdom war declare " + k.id(),

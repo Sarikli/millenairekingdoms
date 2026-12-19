@@ -65,8 +65,8 @@ public final class LoyaltyService {
         double auth = AuthorityService.authority(ctx, settings);
         VillageLoyaltyState state = effectiveState(kingdomData, feudalData, kingdomId, villageId, settings);
 
-        War activeWar = kingdomData.activeWar(kingdomId);
-        boolean atWar = activeWar != null;
+        java.util.List<War> activeWars = kingdomData.activeWars(kingdomId);
+        boolean atWar = !activeWars.isEmpty();
         boolean bankrupt = isKingdomBankrupt(level, kingdomData, kingdom);
 
         int roadBonus = ctx.roadConnected() ? settings.roadDailyLoyaltyBonus() : 0;
@@ -92,16 +92,18 @@ public final class LoyaltyService {
                 : (int) Math.ceil((1.0 - integrationRatio) * settings.foreignCultureDailyPenalty());
 
         int warExhaustionPenalty = 0;
-        if (atWar) {
+        for (War activeWar : activeWars) {
             WarClock clock = kingdomData.warClock(activeWar.id());
             long startDay = clock != null
                     ? clock.startDay()
                     : Math.max(0L, activeWar.startGameTime() / EconomyService.DAY_TICKS);
             long warDays = Math.max(0L, currentDay - startDay);
+            int p = 0;
             if (warDays >= 2L * settings.warExhaustionStartDays())
-                warExhaustionPenalty = 2;
+                p = 2;
             else if (warDays >= settings.warExhaustionStartDays())
-                warExhaustionPenalty = 1;
+                p = 1;
+            warExhaustionPenalty = Math.max(warExhaustionPenalty, p);
         }
 
         int raidLossPenalty = state.hasRecentRaidLoss(currentDay, settings.raidLossMemoryDays())

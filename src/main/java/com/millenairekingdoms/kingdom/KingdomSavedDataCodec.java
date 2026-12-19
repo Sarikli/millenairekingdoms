@@ -1,5 +1,6 @@
 package com.millenairekingdoms.kingdom;
 
+import static com.millenairekingdoms.kingdom.KingdomSavedData.BELLIGERENT_FALLEN_REASON;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.CONQUERED_REASON;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.FORMAT;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.MAX_RULER_NAME;
@@ -463,7 +464,7 @@ final class KingdomSavedDataCodec {
     }
 
     static void validateWars(Map<UUID, Kingdom> kingdoms, Map<UUID, War> wars) {
-        Set<UUID> participants = new HashSet<>();
+        Set<Pair> activePairs = new HashSet<>();
         wars.forEach((id, w) -> {
             check(id.equals(w.id()) && !id.equals(STAGE3_WAR) && !w.attackerKingdom().equals(w.defenderKingdom())
                             && w.startGameTime() >= 0 && kingdoms.containsKey(w.attackerKingdom())
@@ -475,8 +476,8 @@ final class KingdomSavedDataCodec {
                 check(w.endReason().isEmpty() && kingdoms.get(w.attackerKingdom()).active()
                                 && kingdoms.get(w.defenderKingdom()).active(),
                         "Invalid active war state.");
-                check(participants.add(w.attackerKingdom()) && participants.add(w.defenderKingdom()),
-                        "Overlapping active wars.");
+                check(activePairs.add(Pair.of(w.attackerKingdom(), w.defenderKingdom())),
+                        "Overlapping active wars between the same two kingdoms.");
             } else if (w.status() == WarStatus.PEACE)
                 check(PEACE_REASONS.contains(w.endReason()), "Invalid peace end reason.");
             else
@@ -510,8 +511,12 @@ final class KingdomSavedDataCodec {
         receipts.values().forEach(r -> consistent.accept(r.campaign()));
         active.values().forEach(r -> {
             consistent.accept(r.campaign());
-            check(r.campaign() == null || r.campaign().warId() == null || r.campaign().warId().equals(STAGE3_WAR)
-                            || wars.get(r.campaign().warId()).status() != WarStatus.PEACE,
+            War raidWar =
+                    r.campaign() == null || r.campaign().warId() == null || r.campaign().warId().equals(STAGE3_WAR)
+                    ? null
+                    : wars.get(r.campaign().warId());
+            check(raidWar == null || raidWar.status() != WarStatus.PEACE
+                            || BELLIGERENT_FALLEN_REASON.equals(raidWar.endReason()),
                     "Active conquest raid belongs to an ended war.");
         });
     }

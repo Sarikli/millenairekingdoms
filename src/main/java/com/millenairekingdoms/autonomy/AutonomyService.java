@@ -174,7 +174,7 @@ public final class AutonomyService {
                         .withStyle(ChatFormatting.GOLD)
                         .append(PoliticsService.button(
                                 com.millenairekingdoms.localization.PublicText.of("[Accept peace]"),
-                                "/kingdom war peace",
+                                "/kingdom war peace " + defender.id(),
                                 com.millenairekingdoms.localization.PublicText.of(
                                         "End the war with %s", defender.name()))));
         return PeaceDecision.OFFERED;
@@ -184,8 +184,8 @@ public final class AutonomyService {
 
     /** The kingdom an NPC kingdom would declare war on now (most hostile first, then nearest), or null. */
     public static Kingdom warTarget(ServerLevel level, KingdomSavedData data, Kingdom k, long day, Settings s) {
-        if (!data.npcGoverned(k.id()) || !k.active() || data.activeWar(k.id()) != null
-                || data.activeConquests(k.id()) > 0)
+        if (!data.npcGoverned(k.id()) || !k.active() || Military.readySourceCount(level, data, k.id()) == 0
+                || Military.capableSourceCount(level, data, k.id()) <= data.activeWars(k.id()).size())
             return null;
         if (!Military.anyReady(level, data, k.id()))
             return null;
@@ -200,7 +200,7 @@ public final class AutonomyService {
         int bestRelation = 0;
         double bestDistance = 0;
         for (Kingdom t : sorted(data.kingdoms())) {
-            if (t.id().equals(k.id()) || t.fallen() || !t.active() || data.activeWar(t.id()) != null
+            if (t.id().equals(k.id()) || t.fallen() || !t.active() || data.activeWarBetween(k.id(), t.id()) != null
                     || data.truceUntil(k.id(), t.id()) > day)
                 continue;
             if (myVassal != null) {
@@ -218,8 +218,7 @@ public final class AutonomyService {
                     if (tv.suzerainKingdomId().equals(k.id()))
                         continue;
                     if (feudalCfg.vassalAutoDefense()
-                            && data.activeWar(tv.suzerainKingdomId()) == null
-                            && data.activeConquests(tv.suzerainKingdomId()) == 0) {
+                            && data.activeWarBetween(k.id(), tv.suzerainKingdomId()) == null) {
                         if (data.truceUntil(k.id(), tv.suzerainKingdomId()) > day)
                             continue;
                         Kingdom suz = data.kingdom(tv.suzerainKingdomId());
@@ -540,34 +539,42 @@ public final class AutonomyService {
 
     private static int campaigns(ServerLevel level, KingdomSavedData data, long day, RandomSource random, Settings s) {
         int orders = 0;
-        for (Kingdom k : sorted(data.kingdoms()))
-            if (decideCampaign(level, data, k, day, random, s) != null)
+        for (Kingdom k : sorted(data.kingdoms())) {
+            int maxLaunches = Math.max(1, data.members(k.id()).size());
+            for (int i = 0; i < maxLaunches && Military.readySourceCount(level, data, k.id()) > 0; i++) {
+                if (decideCampaign(level, data, k, day, random, s) == null)
+                    break;
                 orders++;
+            }
+        }
         return orders;
     }
     /**
-     * One NPC kingdom's conquest decision: at most one order per kingdom, for an enemy village in its own war or, at
-     * peace, a hostile independent village; the order starts later, only as a real Millénaire raid. Returns the order
-     * or null.
+     * One NPC kingdom's conquest decision: up to one waiting order per ready source village, for an enemy village in
+     * an offensive war or, at peace, a hostile independent village; the order starts later, only as a real Millénaire
+     * raid. Returns the order or null.
      */
     public static KingdomSavedData.RaidOrder decideCampaign(
             ServerLevel level, KingdomSavedData data, Kingdom k, long day, RandomSource random, Settings s) {
         long now = level.getGameTime();
-        if (k.fallen() || !k.active() || !data.npcGoverned(k.id()) || data.orderOf(k.id()) != null
-                || data.activeConquests(k.id()) > 0)
+        if (k.fallen() || !k.active() || !data.npcGoverned(k.id()) || Military.readySourceCount(level, data, k.id()) == 0)
             return null;
-        War war = data.activeWar(k.id());
-        boolean attacking = war != null && war.attackerKingdom().equals(k.id());
-        if (war != null && !attacking)
+        List<War> offensiveWars =
+                data.activeWars(k.id()).stream().filter(w -> w.attackerKingdom().equals(k.id())).toList();
+        boolean attacking = !offensiveWars.isEmpty();
+        if (!attacking && data.hasActiveWar(k.id()))
             return null; // A defender does not counter-conquer (stage-4 directional wars).
         double chance = campaignChance(level, k, attacking, s);
         if (random.nextDouble() >= chance)
             return null;
-        Plan plan = plan(level, data, k.id(),
-                attacking ? warTargets(data, war) : hostileIndependents(level, data, k, s), day, s);
+        List<UUID> candidateTargets = attacking
+                ? offensiveWars.stream().flatMap(w -> warTargets(data, w).stream()).distinct().sorted().toList()
+                : hostileIndependents(level, data, k, s);
+        Plan plan = plan(level, data, k.id(), candidateTargets, day, s);
         if (plan == null)
             return null;
         UUID target = plan.target.getId().uuid();
+        War targetWar = attacking ? data.activeWarBetween(k.id(), data.owner(target)) : null;
         KingdomSavedData.RaidOrder order;
         try {
             order = RaidOrderService.orderNpc(level, data, k.id(), target, plan.chosen.sourceId(),
@@ -577,9 +584,10 @@ public final class AutonomyService {
         }
         LOGGER.info("[Kingdoms] {} prepares a conquest raid from {} on {} for {} deniers{}.", k.name(),
                 plan.chosen.sourceName(), PoliticsService.name(plan.target), order.quotedCost(),
-                attacking ? " (war on " + data.kingdom(war.defenderKingdom()).name() + ")" : " (independent village)");
-        if (attacking)
-            PoliticsService.notifyRuler(level, war.defenderKingdom(),
+                targetWar != null ? " (war on " + data.kingdom(targetWar.defenderKingdom()).name() + ")"
+                                  : " (independent village)");
+        if (targetWar != null)
+            PoliticsService.notifyRuler(level, targetWar.defenderKingdom(),
                     com.millenairekingdoms.localization.PublicText
                             .of("%s%s prepares a conquest raid on %s.", TAG, k.name(),
                                     PoliticsService.name(plan.target))

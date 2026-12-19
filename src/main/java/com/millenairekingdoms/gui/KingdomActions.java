@@ -381,6 +381,11 @@ public final class KingdomActions {
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
                 var war = data.activeWar(ruled.id());
+                if (first != null) {
+                    var between = data.activeWarBetween(ruled.id(), first);
+                    if (between != null)
+                        war = between;
+                }
                 KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
                         "No active war matches this peace proposal.");
                 com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind kind;
@@ -415,7 +420,17 @@ public final class KingdomActions {
                 var level = player.serverLevel();
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
-                var war = data.activeWar(ruled.id());
+                var war = first != null ? data.war(first) : null;
+                if (war == null) {
+                    war = data.activeWars(ruled.id())
+                            .stream()
+                            .filter(w -> {
+                                var p = feudal.peaceProposal(w.id());
+                                return p != null && !ruled.id().equals(p.proposerKingdomId());
+                            })
+                            .findFirst()
+                            .orElse(data.activeWar(ruled.id()));
+                }
                 KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
                         "No active war matches this peace proposal.");
                 com.millenairekingdoms.feudal.FeudalDiplomacyService.acceptPeaceTerms(
@@ -425,7 +440,17 @@ public final class KingdomActions {
             case FEUDAL_PEACE_REFUSE -> {
                 var ruled = PoliticsService.ruledKingdom(player);
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(player.serverLevel());
-                var war = data.activeWar(ruled.id());
+                var war = first != null ? data.war(first) : null;
+                if (war == null) {
+                    war = data.activeWars(ruled.id())
+                            .stream()
+                            .filter(w -> {
+                                var p = feudal.peaceProposal(w.id());
+                                return p != null && !ruled.id().equals(p.proposerKingdomId());
+                            })
+                            .findFirst()
+                            .orElse(data.activeWar(ruled.id()));
+                }
                 KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
                         "No active war matches this peace proposal.");
                 var pending = feudal.peaceProposal(war.id());
