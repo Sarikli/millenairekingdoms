@@ -141,17 +141,32 @@ public final class PoliticsService {
                 "The leader of %s only listens to friends of the village (reputation %s); yours is %s.", kingdom.name(),
                 WAR_REQUEST_REPUTATION, reputation);
         int relation = relation(level, kingdom, target);
-        boolean hasClaim = com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        com.millenairekingdoms.feudal.FeudalSavedData feudal =
+                feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        boolean hasClaim = feudalOn
                 && com.millenairekingdoms.feudal.SecessionService.hasActiveClaim(
-                        com.millenairekingdoms.feudal.FeudalSavedData.get(level),
-                        kingdom.id(), target.id(), Math.max(0L, data.day()));
+                        feudal, kingdom.id(), target.id(), Math.max(0L, data.day()));
         if (!hasClaim) {
             check(relation <= HOSTILE_RELATION, "not_hostile",
                     "The leader of %s refuses: relations with %s are %s; war needs %s or worse.", kingdom.name(),
                     target.name(), relation, HOSTILE_RELATION);
         }
+        War war;
+        if (feudalOn) {
+            war = com.millenairekingdoms.feudal.VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, kingdom.id(), target.id(), level.getGameTime(),
+                    com.millenairekingdoms.feudal.FeudalConfig.current());
+            if (!feudal.isIndependenceWar(war.id())) {
+                notifyRuler(level, war.defenderKingdom(),
+                        com.millenairekingdoms.localization.PublicText
+                                .of("%s%s declared war on your kingdom.", TAG, kingdom.name())
+                                .withStyle(ChatFormatting.RED));
+            }
+            return war;
+        }
         checkTruce(data, kingdom, target);
-        War war = data.declareWar(kingdom.id(), target.id(), level.getGameTime());
+        war = data.declareWar(kingdom.id(), target.id(), level.getGameTime());
         notifyRuler(level, target.id(),
                 com.millenairekingdoms.localization.PublicText
                         .of("%s%s declared war on your kingdom.", TAG, kingdom.name())
@@ -165,6 +180,19 @@ public final class PoliticsService {
         Kingdom kingdom = ruledKingdom(player);
         Kingdom target = resolveKingdom(data, targetText);
         check(!target.fallen(), "fallen", "%s has fallen.", target.name());
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            War war = com.millenairekingdoms.feudal.VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, kingdom.id(), target.id(), level.getGameTime(),
+                    com.millenairekingdoms.feudal.FeudalConfig.current());
+            if (!feudal.isIndependenceWar(war.id())) {
+                notifyRuler(level, war.defenderKingdom(),
+                        com.millenairekingdoms.localization.PublicText
+                                .of("%s%s declared war on your kingdom.", TAG, kingdom.name())
+                                .withStyle(ChatFormatting.RED));
+            }
+            return war;
+        }
         checkTruce(data, kingdom, target);
         War war = data.declareWar(kingdom.id(), target.id(), level.getGameTime());
         notifyRuler(level, target.id(),
@@ -193,9 +221,18 @@ public final class PoliticsService {
         War war = data.activeWar(kingdom.id());
         check(war != null, "not_at_war", "%s is not at war.", kingdom.name());
         Kingdom attacker = data.kingdom(war.attackerKingdom()), defender = data.kingdom(war.defenderKingdom());
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
+        boolean independenceWar = feudal != null && feudal.isIndependenceWar(war.id());
+        int truceDays = independenceWar
+                ? Math.max(KingdomSavedData.defaultTruceDays.getAsInt(), feudalCfg.independenceTruceDays())
+                : KingdomSavedData.defaultTruceDays.getAsInt();
         if (attacker.id().equals(kingdom.id())) {
-            data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON);
+            data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON, truceDays);
             DiplomacyService.treaty(level, data, war);
+            if (independenceWar)
+                com.millenairekingdoms.feudal.VassalService.onWarPeace(level, data, feudal, war, feudalCfg);
             notifyRuler(level, defender.id(),
                     com.millenairekingdoms.localization.PublicText
                             .of("%s%s made peace with your kingdom.", TAG, attacker.name())
@@ -207,8 +244,10 @@ public final class PoliticsService {
             check(relation > HOSTILE_RELATION, "peace_refused",
                     "The leader of %s refuses peace while relations are %s; they must be better than %s.",
                     attacker.name(), relation, HOSTILE_RELATION);
-            data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON);
+            data.peace(war.id(), KingdomSavedData.RULER_PEACE_REASON, truceDays);
             DiplomacyService.treaty(level, data, war);
+            if (independenceWar)
+                com.millenairekingdoms.feudal.VassalService.onWarPeace(level, data, feudal, war, feudalCfg);
             return PeaceResult.MADE;
         }
         data.offerPeace(war.id());

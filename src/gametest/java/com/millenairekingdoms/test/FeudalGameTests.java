@@ -9,11 +9,24 @@ import com.millenairekingdoms.feudal.FeudalSavedData;
 import com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim;
 import com.millenairekingdoms.feudal.FeudalSavedData.DefensivePact;
 import com.millenairekingdoms.feudal.FeudalSavedData.Fief;
+import com.millenairekingdoms.feudal.FeudalSavedData.TributeShipment;
+import com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus;
 import com.millenairekingdoms.feudal.FeudalSavedData.VassalContract;
 import com.millenairekingdoms.feudal.FeudalSavedData.VillageLoyaltyState;
 import com.millenairekingdoms.feudal.FiefService;
 import com.millenairekingdoms.feudal.LoyaltyService;
 import com.millenairekingdoms.feudal.SecessionService;
+import com.millenairekingdoms.feudal.VassalService;
+import com.millenairekingdoms.march.MarchRuntime;
+import com.millenairekingdoms.march.MarchSavedData;
+import com.millenairekingdoms.march.MarchService;
+import com.millenairekingdoms.roads.RoadRouteSolver;
+import java.util.ArrayList;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.animal.horse.Mule;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.AABB;
 import com.millenairekingdoms.history.ChronicleNarrator;
 import com.millenairekingdoms.history.HistoryEvent;
 import com.millenairekingdoms.history.HistoryFiles;
@@ -386,6 +399,8 @@ public final class FeudalGameTests {
             long savedDay = saved.getLong("day");
             int savedLoyalty = saved.getInt("loyalty");
             long savedLocalOwed = saved.getLong("localOwed");
+            long savedTributeAmount = saved.getLong("tributeAmount");
+            UUID savedTributeId = saved.hasUUID("tributeId") ? saved.getUUID("tributeId") : null;
 
             VillageLoyaltyState restoredState = feudal.villageState(memId);
             h.assertTrue(restoredState != null && restoredState.loyalty() == savedLoyalty
@@ -402,6 +417,13 @@ public final class FeudalGameTests {
             h.assertTrue(restoredContract != null && restoredContract.suzerainKingdomId().equals(suzerainId)
                             && restoredContract.tributePercent() == 25,
                     "VassalContract must reload identically");
+            h.assertTrue(feudal.lastVassalDay() == savedDay && savedTributeId != null,
+                    "lastVassalDay and dispatched tribute id must reload identically");
+            TributeShipment restoredTs = feudal.tributeShipment(savedTributeId);
+            h.assertTrue(restoredTs != null && restoredTs.amountDeniers() == savedTributeAmount
+                            && restoredTs.vassalKingdomId().equals(kId)
+                            && restoredTs.suzerainKingdomId().equals(suzerainId),
+                    "TributeShipment must reload identically from millenairekingdoms_feudal.dat");
             CrownClaim restoredClaim = feudal.claim(suzerainId, kId);
             h.assertTrue(restoredClaim != null && "SECESSION".equals(restoredClaim.reason())
                             && restoredClaim.expiresDay() == savedDay + 45L,
@@ -435,7 +457,7 @@ public final class FeudalGameTests {
                 Set.of(mem.getId().uuid()), nextDay));
         feudal.putVillageState(new VillageLoyaltyState(seat.getId().uuid(), k.id(), 70, 5, -1L, -1L, fiefId));
         feudal.putVillageState(new VillageLoyaltyState(mem.getId().uuid(), k.id(), 62, 5, nextDay + 5L, -1L, fiefId));
-        feudal.putVassalContract(new VassalContract(k.id(), suz.id(), 25, nextDay, nextDay));
+        feudal.putVassalContract(new VassalContract(k.id(), suz.id(), 25, nextDay, -1L));
         feudal.putClaim(new CrownClaim(suz.id(), k.id(), cap.getId().uuid(), nextDay, nextDay + 45L, "SECESSION"));
         feudal.putPact(new DefensivePact(Pair.of(k.id(), suz.id()), nextDay, nextDay + 30L));
 
@@ -443,8 +465,10 @@ public final class FeudalGameTests {
                 "KingdomDay.run must execute once and invoke LoyaltyService.stepDay");
         VillageLoyaltyState afterDay = feudal.villageState(mem.getId().uuid());
         long seatLocalOwed = feudal.localOwed(seat.getId().uuid());
-        h.assertTrue(afterDay != null && feudal.lastProcessedDay() == nextDay && seatLocalOwed > 0L,
-                "Loyalty state, lastProcessedDay, and unloaded fief seat localOwed must update during KingdomDay.run");
+        TributeShipment dispatched = feudal.activeTributeForVassal(k.id());
+        h.assertTrue(afterDay != null && feudal.lastProcessedDay() == nextDay && seatLocalOwed > 0L
+                        && feudal.lastVassalDay() == nextDay && dispatched != null && dispatched.amountDeniers() > 0L,
+                "Loyalty state, lastProcessedDay, localOwed, lastVassalDay, and tribute shipment must update during KingdomDay.run");
 
         CompoundTag saved = new CompoundTag();
         saved.putUUID("kingdom", k.id());
@@ -456,6 +480,8 @@ public final class FeudalGameTests {
         saved.putLong("day", nextDay);
         saved.putInt("loyalty", afterDay.loyalty());
         saved.putLong("localOwed", seatLocalOwed);
+        saved.putUUID("tributeId", dispatched.id());
+        saved.putLong("tributeAmount", dispatched.amountDeniers());
         HistoryFiles.write(marker, saved);
 
         feudal.setDirty();
@@ -743,6 +769,345 @@ public final class FeudalGameTests {
             feudal.removeClaim(claimant.id(), target1.id());
             feudal.removeClaim(claimant.id(), target2.id());
             remove(level, claimantCap, target1Cap, target2Cap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void vassalHierarchyEnforcesDepthOneSplitsTwentyFivePercentTributeAndDeliversSuzerainCoins(
+            GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village suzCap = village(level, "millenaire:norman", "SuzCap", base, 4, true);
+        Village vasCap = village(level, "millenaire:byzantines", "VasCap", base.offset(300, 0, 0), 4, true);
+        Village thirdCap = village(level, "millenaire:seljuk", "ThirdCap", base.offset(600, 0, 0), 4, false);
+        try {
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var suz = data.create("Suz " + UUID.randomUUID(), suzCap.getId().uuid());
+            var vas = data.create("Vas " + UUID.randomUUID(), vasCap.getId().uuid());
+            var third = data.create("Third " + UUID.randomUUID(), thirdCap.getId().uuid());
+            data.startDay(3L, java.util.Map.of());
+
+            VassalContract vc = VassalService.establishVassalage(level, data, feudal, vas.id(), suz.id(), 25, cfg);
+            h.assertTrue(vc.tributePercent() == 25 && suz.id().equals(vc.suzerainKingdomId()),
+                    "Vassal contract must bind vas -> suz at 25% tribute");
+            assertRejected(h, () -> VassalService.establishVassalage(
+                    level, data, feudal, third.id(), vas.id(), 25, cfg),
+                    "A vassal cannot hold vassals of its own (max depth 1)");
+            assertRejected(h, () -> VassalService.establishVassalage(
+                    level, data, feudal, suz.id(), third.id(), 25, cfg),
+                    "A suzerain holding vassals cannot become a vassal itself");
+            assertRejected(h, () -> VassalService.establishVassalage(
+                    level, data, feudal, vas.id(), third.id(), 25, cfg),
+                    "A vassal cannot pledge to a second suzerain");
+
+            long gross = EconomyService.grossDailyIncome(level, data, feudal, vas.id());
+            long net = EconomyService.dailyIncome(level, data, feudal, vas.id());
+            long expectedTribute = (gross * 25L) / 100L;
+            h.assertTrue(gross == 20L && expectedTribute == 5L && net == 15L,
+                    "Level 5 vassal capital must split 20 -> 15 net / 5 tribute, got gross="
+                            + gross + " net=" + net);
+
+            int loadedBefore = level.getChunkSource().getLoadedChunksCount();
+            h.assertTrue(VassalService.runDay(level, data, feudal, 4L, cfg), "Vassal day runs once");
+            TributeShipment ts = feudal.activeTributeForVassal(vas.id());
+            h.assertTrue(ts != null && ts.amountDeniers() == 5L && ts.status() == TributeStatus.IN_TRANSIT,
+                    "Day run must dispatch IN_TRANSIT tribute shipment of 5 deniers");
+            h.assertTrue(level.getChunkSource().getLoadedChunksCount() == loadedBefore,
+                    "Vassal daily tribute processing must never force-load chunks");
+
+            // Complete shipment immediately without forcing chunks -> deposits into suzerain capital chest.
+            feudal.putTributeShipment(new TributeShipment(ts.id(), ts.vassalKingdomId(), ts.suzerainKingdomId(),
+                    ts.sourceCapitalId(), ts.destinationCapitalId(), ts.amountDeniers(), ts.dispatchedDay(),
+                    ts.dispatchedTick(), level.getGameTime(), TributeStatus.IN_TRANSIT));
+            VassalService.tick(level, data, feudal);
+            h.assertTrue(feudal.tributeShipment(ts.id()).status() == TributeStatus.DELIVERED
+                            && countDeniers(level, suzCap) == 5 && feudal.crownOwed(suz.id()) == 0L,
+                    "Arrived tribute must deliver 5 physical deniers into suzerain capital chest");
+
+            // Unloaded crownOwed queue test on thirdCap (unloaded chest) + release refund to vassal.
+            feudal.addCrownOwed(third.id(), 17L);
+            h.assertTrue(feudal.crownOwed(third.id()) == 17L, "Pending crownOwed queues cleanly");
+            TributeShipment inFlight = new TributeShipment(UUID.randomUUID(), vas.id(), suz.id(),
+                    vasCap.getId().uuid(), suzCap.getId().uuid(), 11L, 5L, level.getGameTime(),
+                    level.getGameTime() + 10_000L, TributeStatus.IN_TRANSIT);
+            feudal.putTributeShipment(inFlight);
+            VassalService.releaseVassal(level, data, feudal, suz.id(), vas.id());
+            h.assertTrue(feudal.vassalContract(vas.id()) == null
+                            && feudal.tributeShipment(inFlight.id()).status() == TributeStatus.CANCELLED
+                            && countDeniers(level, vasCap) == 11,
+                    "Releasing vassal must cancel in-transit tribute and refund 11 deniers to vassal capital");
+            h.succeed();
+        } finally {
+            remove(level, suzCap, vasCap, thirdCap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 400)
+    public static void physicalTributeCaravanWalksCrossBorderRoadAndDropsExactCoinsOnAmbush(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village vasCap = village(level, "millenaire:byzantines", "TribVasCap", base, 4, true);
+        Village suzCap = village(level, "millenaire:norman", "TribSuzCap", base.offset(140, 0, 0), 4, true);
+        KingdomSavedData data = KingdomSavedData.get(level);
+        FeudalSavedData feudal = FeudalSavedData.get(level);
+        FeudalConfig.Settings cfg = FeudalConfig.current();
+        var vas = data.create("TribVas " + UUID.randomUUID(), vasCap.getId().uuid());
+        var suz = data.create("TribSuz " + UUID.randomUUID(), suzCap.getId().uuid());
+        RoadSegment road = new RoadSegment(UUID.randomUUID(), vas.id(), vasCap.getId().uuid(), suzCap.getId().uuid(),
+                "millenaire:byzantines", "millenaire:byzantines_hamlet",
+                List.of(new Waypoint(base.getX(), base.getZ()), new Waypoint(base.getX() + 140, base.getZ())),
+                140, 140, Status.COMPLETED, 0L, 0L, 0L);
+        RoadSavedData.get(level).addSegment(road);
+        List<ChunkPos> forced = new ArrayList<>();
+        for (int ox = -1; ox <= 2; ox++) {
+            ChunkPos cp = new ChunkPos((base.getX() >> 4) + ox, base.getZ() >> 4);
+            level.setChunkForced(cp.x, cp.z, true);
+            forced.add(cp);
+        }
+        UUID shipmentId = UUID.randomUUID();
+        BlockPos[] ambushPos = new BlockPos[1];
+        try {
+            VassalService.establishVassalage(level, data, feudal, vas.id(), suz.id(), 25, cfg);
+            var route = RoadRouteSolver.tributeRoute(
+                    level, vas.id(), suz.id(), vasCap.getId().uuid(), suzCap.getId().uuid());
+            h.assertTrue(route != null && RoadRouteSolver.isContinuous(route.steps()),
+                    "Cross-border tributeRoute must stitch completed vassal-suzerain road continuously");
+
+            TributeShipment ts = new TributeShipment(shipmentId, vas.id(), suz.id(), vasCap.getId().uuid(),
+                    suzCap.getId().uuid(), 128L, Math.max(0L, data.day()), level.getGameTime(),
+                    level.getGameTime() + 12_000L, TributeStatus.IN_TRANSIT);
+            feudal.putTributeShipment(ts);
+            var caravan = MarchService.ensureTributeCaravan(level, ts);
+            h.assertTrue(caravan != null && caravan.kind() == MarchSavedData.Kind.CARAVAN && caravan.squad() == 2,
+                    "128-denier tribute caravan must spawn 2 pack mules along the cross-border road");
+
+            var watcher = new Stage5Support.TestPlayer(level, "TribWatcher");
+            watcher.setPos(base.getX() + 10.0, base.getY(), base.getZ() + 4.0);
+            MarchRuntime.sync(level, List.of(watcher), Set.of(shipmentId));
+            var party = MarchRuntime.entities(level, shipmentId);
+            h.assertTrue(party.size() == 3 && MarchRuntime.countEntities(level, shipmentId) == 3
+                            && party.get(1) instanceof Mule mule && mule.hasChest(),
+                    "Materialized tribute caravan must hold 1 leader and 2 chested mules, got " + party.size());
+
+            // Neither vassal ruler nor suzerain ruler may harm their own tribute caravan.
+            var vasRuler = new Stage5Support.TestPlayer(level, "VasRuler");
+            var suzRuler = new Stage5Support.TestPlayer(level, "SuzRuler");
+            data.claimRule(vas.id(), vasRuler.getUUID(), "VasRuler", level.getGameTime());
+            data.claimRule(suz.id(), suzRuler.getUUID(), "SuzRuler", level.getGameTime());
+            Mule targetMule = (Mule) party.get(1);
+            float startHp = targetMule.getHealth();
+            targetMule.hurt(level.damageSources().playerAttack(vasRuler), 10.0f);
+            targetMule.hurt(level.damageSources().playerAttack(suzRuler), 10.0f);
+            h.assertTrue(targetMule.getHealth() == startHp,
+                    "Neither vassal ruler nor suzerain ruler may damage a tribute caravan");
+
+            // Lone bandit ambushes the tribute caravan -> AMBUSHED, exact 128 deniers dropped, Chronicle recorded.
+            var bandit = new Stage5Support.TestPlayer(level, "TribBandit");
+            BlockPos where = targetMule.blockPosition();
+            ambushPos[0] = where;
+            targetMule.hurt(level.damageSources().playerAttack(bandit), 1000.0f);
+
+            h.assertTrue(feudal.tributeShipment(shipmentId).status() == TributeStatus.AMBUSHED
+                            && MarchSavedData.get(level).march(shipmentId) == null
+                            && MarchRuntime.countEntities(level, shipmentId) == 0,
+                    "Ambushed tribute caravan must settle as AMBUSHED and leave the road");
+            long dropped = level.getEntitiesOfClass(ItemEntity.class, new AABB(where).inflate(4))
+                    .stream()
+                    .mapToLong(e -> {
+                        var st = e.getItem();
+                        long v = st.is(ModItems.DENIER_OR.get()) ? org.millenaire.item.MoneyHelper.OR_VALUE
+                                : st.is(ModItems.DENIER_ARGENT.get()) ? org.millenaire.item.MoneyHelper.ARGENT_VALUE
+                                : st.is(ModItems.DENIER.get()) ? 1L : 0L;
+                        return v * st.getCount();
+                    })
+                    .sum();
+            h.assertTrue(dropped == 128L,
+                    "Ambushed tribute caravan must drop exact 128 deniers, dropped " + dropped);
+            var events = HistoryHooks.store(level)
+                    .query(new HistoryStore.Query(vas.id(), HistoryEvent.Kind.STRATEGIC_BATTLE, 0, Long.MAX_VALUE, null, 8))
+                    .events();
+            h.assertTrue(events.stream().anyMatch(ev -> "TRIBUTE_CARAVAN_AMBUSH".equals(ev.facts().get("mode"))),
+                    "Tribute ambush must record a TRIBUTE_CARAVAN_AMBUSH Chronicle event");
+            h.succeed();
+        } finally {
+            if (ambushPos[0] != null)
+                level.getEntitiesOfClass(ItemEntity.class, new AABB(ambushPos[0]).inflate(6)).forEach(Entity::discard);
+            MarchService.removeCaravan(level, shipmentId);
+            road.setStatus(Status.CANCELLED);
+            forced.forEach(cp -> level.setChunkForced(cp.x, cp.z, false));
+            feudal.removeVassalContract(vas.id());
+            feudal.removeTributeShipment(shipmentId);
+            remove(level, vasCap, suzCap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void vassalCannotDeclareExternalWarAndSuzerainAutoDefendsOrBreachesWhenBusy(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village suzCap = village(level, "millenaire:norman", "DefSuzCap", base, 4, false);
+        Village vasCap = village(level, "millenaire:byzantines", "DefVasCap", base.offset(300, 0, 0), 4, false);
+        Village enemy1Cap = village(level, "millenaire:seljuk", "DefEnemy1Cap", base.offset(700, 0, 0), 4, false);
+        Village enemy2Cap = village(level, "millenaire:indian", "DefEnemy2Cap", base.offset(1100, 0, 0), 4, false);
+        try {
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var suz = data.create("DefSuz " + UUID.randomUUID(), suzCap.getId().uuid());
+            var vas = data.create("DefVas " + UUID.randomUUID(), vasCap.getId().uuid());
+            var enemy1 = data.create("DefE1 " + UUID.randomUUID(), enemy1Cap.getId().uuid());
+            var enemy2 = data.create("DefE2 " + UUID.randomUUID(), enemy2Cap.getId().uuid());
+            data.startDay(2L, java.util.Map.of());
+
+            VassalService.establishVassalage(level, data, feudal, vas.id(), suz.id(), 25, cfg);
+            assertRejected(h, () -> VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, vas.id(), enemy1.id(), level.getGameTime(), cfg),
+                    "Vassal kingdom must not be allowed to declare external war");
+            assertRejected(h, () -> VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, suz.id(), vas.id(), level.getGameTime(), cfg),
+                    "Suzerain must not be allowed to declare war on its own vassal");
+
+            // Truce between enemy1 and suzerain shields vassal from enemy1 attack.
+            var truceWar = data.declareWar(enemy1.id(), suz.id(), level.getGameTime());
+            data.peace(truceWar.id(), KingdomSavedData.RULER_PEACE_REASON, 10);
+            assertRejected(h, () -> VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, enemy1.id(), vas.id(), level.getGameTime(), cfg),
+                    "Active truce with suzerain must shield vassal from war declaration");
+
+            // Free suzerain intercepts external declaration against vassal.
+            var intercepted = VassalService.declareExternalWarWithFeudalRules(
+                    level, data, feudal, enemy2.id(), vas.id(), level.getGameTime(), cfg);
+            h.assertTrue(intercepted.attackerKingdom().equals(enemy2.id())
+                            && intercepted.defenderKingdom().equals(suz.id())
+                            && feudal.vassalContract(vas.id()) != null,
+                    "Free suzerain must intercept external war against vassal while keeping vassal contract");
+
+            // Busy suzerain cannot intervene -> breach of protection dissolves contract and targets vassal directly.
+            Village enemy3Cap = village(level, "millenaire:japanese", "DefEnemy3Cap", base.offset(1500, 0, 0), 4, false);
+            try {
+                var enemy3 = data.create("DefE3 " + UUID.randomUUID(), enemy3Cap.getId().uuid());
+                var directWar = VassalService.declareExternalWarWithFeudalRules(
+                        level, data, feudal, enemy3.id(), vas.id(), level.getGameTime(), cfg);
+                h.assertTrue(directWar.attackerKingdom().equals(enemy3.id())
+                                && directWar.defenderKingdom().equals(vas.id())
+                                && feudal.vassalContract(vas.id()) == null,
+                        "Busy suzerain breach must dissolve vassal contract and place war directly on vassal");
+            } finally {
+                remove(level, enemy3Cap);
+            }
+            h.succeed();
+        } finally {
+            remove(level, suzCap, vasCap, enemy1Cap, enemy2Cap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void independenceWarCancelsTributeBlocksInstantPeaceAndWinsSovereigntyAfterHoldingOut(
+            GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village suzCap = village(level, "millenaire:norman", "IndSuzCap", base, 4, true);
+        Village vasCap = village(level, "millenaire:byzantines", "IndVasCap", base.offset(400, 0, 0), 4, true);
+        KingdomSavedData data = KingdomSavedData.get(level);
+        FeudalSavedData feudal = FeudalSavedData.get(level);
+        FeudalConfig.Settings cfg = FeudalConfig.current();
+        var suz = data.create("IndSuz " + UUID.randomUUID(), suzCap.getId().uuid());
+        var vas = data.create("IndVas " + UUID.randomUUID(), vasCap.getId().uuid());
+        UUID tributeId = UUID.randomUUID();
+        try {
+            long startDay = Math.max(0L, data.day());
+            var suzRuler = new Stage5Support.TestPlayer(level, "IndSuzRuler");
+            var vasRuler = new Stage5Support.TestPlayer(level, "IndVasRuler");
+            Stage5Support.reputation(h, suzCap, suzRuler.getUUID(), 40_000);
+            Stage5Support.reputation(h, vasCap, vasRuler.getUUID(), 40_000);
+            data.claimRule(suz.id(), suzRuler.getUUID(), "IndSuzRuler", level.getGameTime());
+            data.claimRule(vas.id(), vasRuler.getUUID(), "IndVasRuler", level.getGameTime());
+
+            VassalService.establishVassalage(level, data, feudal, vas.id(), suz.id(), 25, cfg);
+            feudal.putTributeShipment(new TributeShipment(tributeId, vas.id(), suz.id(), vasCap.getId().uuid(),
+                    suzCap.getId().uuid(), 19L, startDay, level.getGameTime(),
+                    level.getGameTime() + 12_000L, TributeStatus.IN_TRANSIT));
+
+            var war = PoliticsService.declareWar(vasRuler, suz.id().toString());
+            h.assertTrue(war.attackerKingdom().equals(suz.id()) && war.defenderKingdom().equals(vas.id())
+                            && feudal.isIndependenceWar(war.id()),
+                    "Independence war must place suzerain as attacker and vassal as defender");
+            h.assertTrue(feudal.vassalContract(vas.id()) == null
+                            && feudal.tributeShipment(tributeId).status() == TributeStatus.CANCELLED
+                            && countDeniers(level, vasCap) == 19,
+                    "Declaring independence war must cancel and refund in-transit tribute back to vassal");
+            CrownClaim claim = feudal.activeClaim(suz.id(), vas.id(), startDay);
+            h.assertTrue(claim != null && "INDEPENDENCE_WAR".equals(claim.reason()),
+                    "Suzerain must receive an INDEPENDENCE_WAR crown claim");
+
+            // Defending vassal cannot exploit instant peace to end its own independence war.
+            h.assertTrue(PoliticsService.peace(vasRuler) == PoliticsService.PeaceResult.OFFERED
+                            && data.war(war.id()).status() == KingdomSavedData.WarStatus.ACTIVE,
+                    "Defending vassal calling peace must only OFFER peace, not end the independence war instantly");
+
+            long winDay = Math.max(startDay, data.warClock(war.id()).startDay()) + cfg.independenceHoldDays();
+            VassalService.reconcileVassals(level, data, feudal, winDay, cfg);
+            h.assertTrue(data.war(war.id()).status() == KingdomSavedData.WarStatus.PEACE
+                            && !feudal.isIndependenceWar(war.id())
+                            && feudal.claim(suz.id(), vas.id()) == null
+                            && data.truceUntil(vas.id(), suz.id()) >= startDay + cfg.independenceTruceDays(),
+                    "Holding out for independenceHoldDays must end war in peace, clear suzerain claim, and grant truce");
+            h.succeed();
+        } finally {
+            feudal.removeVassalContract(vas.id());
+            feudal.removeTributeShipment(tributeId);
+            feudal.removeClaim(suz.id(), vas.id());
+            remove(level, suzCap, vasCap);
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void atlasViewsExposeVassalSuzerainLinksAndUpdateRevisionFingerprint(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village suzCap = village(level, "millenaire:norman", "AtlasSuzCap", base, 4, false);
+        Village vasCap = village(level, "millenaire:byzantines", "AtlasVasCap", base.offset(300, 0, 0), 4, false);
+        boolean oldPublic = AtlasConfig.PUBLIC.get();
+        KingdomSavedData data = KingdomSavedData.get(level);
+        FeudalSavedData feudal = FeudalSavedData.get(level);
+        var suz = data.create("AtlasSuz " + UUID.randomUUID(), suzCap.getId().uuid());
+        var vas = data.create("AtlasVas " + UUID.randomUUID(), vasCap.getId().uuid());
+        try {
+            AtlasConfig.PUBLIC.set(true);
+            var observer = new Stage5Support.TestPlayer(level, "VassalAtlasObs");
+            var atlasReq = new ChronicleRequestPayload(UUID.randomUUID(), 1, "ATLAS", Optional.empty(), "", 0,
+                    Long.MAX_VALUE, Optional.empty(), "", Optional.empty(), Optional.empty());
+            String revBefore = AtlasViews.build(observer, atlasReq).getString("revision");
+
+            int loadedBefore = level.getChunkSource().getLoadedChunksCount();
+            VassalService.establishVassalage(level, data, feudal, vas.id(), suz.id(), 25, FeudalConfig.current());
+            var atlasAfter = AtlasViews.build(observer, atlasReq);
+            String revAfter = atlasAfter.getString("revision");
+            h.assertTrue(!revBefore.equals(revAfter),
+                    "Establishing vassalage must update AtlasViews revision fingerprint");
+            h.assertTrue(atlasAfter.getList("vassals", 10).stream()
+                            .anyMatch(t -> vas.id().equals(((CompoundTag) t).getUUID("vassal"))
+                                    && suz.id().equals(((CompoundTag) t).getUUID("suzerain"))),
+                    "ATLAS view must list active vassal-suzerain links");
+
+            var vasInfo = AtlasViews.build(observer, new ChronicleRequestPayload(UUID.randomUUID(), 1, "INFO",
+                    Optional.of(vas.id()), "", 0, Long.MAX_VALUE, Optional.empty(), "",
+                    Optional.empty(), Optional.empty())).getCompound("info");
+            var suzInfo = AtlasViews.build(observer, new ChronicleRequestPayload(UUID.randomUUID(), 1, "INFO",
+                    Optional.of(suz.id()), "", 0, Long.MAX_VALUE, Optional.empty(), "",
+                    Optional.empty(), Optional.empty())).getCompound("info");
+            h.assertTrue(suz.id().equals(vasInfo.getUUID("suzerain")) && vasInfo.getInt("tributePercent") == 25
+                            && suzInfo.getList("vassals", 10).size() == 1,
+                    "INFO view must expose suzerain/tributePercent on vassal and vassals list on suzerain");
+            h.assertTrue(level.getChunkSource().getLoadedChunksCount() == loadedBefore,
+                    "Vassal AtlasViews must never force-load chunks");
+            h.succeed();
+        } finally {
+            AtlasConfig.PUBLIC.set(oldPublic);
+            feudal.removeVassalContract(vas.id());
+            remove(level, suzCap, vasCap);
         }
     }
 

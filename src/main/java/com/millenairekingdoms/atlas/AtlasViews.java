@@ -92,6 +92,11 @@ public final class AtlasViews {
                             .thenComparing(com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim::targetKingdomId))
                     .forEach(c -> fingerprint.append('/').append(c.claimantKingdomId())
                             .append('>').append(c.targetKingdomId()).append('@').append(c.expiresDay()));
+            feudal.allVassalContracts()
+                    .stream()
+                    .sorted(Comparator.comparing(com.millenairekingdoms.feudal.FeudalSavedData.VassalContract::vassalKingdomId))
+                    .forEach(vc -> fingerprint.append('/').append(vc.vassalKingdomId())
+                            .append("->").append(vc.suzerainKingdomId()).append('%').append(vc.tributePercent()));
         }
         view.putString(
                 "revision", UUID.nameUUIDFromBytes(fingerprint.toString().getBytes(StandardCharsets.UTF_8)).toString());
@@ -163,6 +168,13 @@ public final class AtlasViews {
             var r = HistoryHooks.realm(level, id);
             t.putString("culture", r.culture());
             t.putString("ethos", r.ethos());
+            if (feudal != null) {
+                var vc = feudal.vassalContract(id);
+                if (vc != null) {
+                    t.putUUID("suzerain", vc.suzerainKingdomId());
+                    t.putInt("tributePercent", vc.tributePercent());
+                }
+            }
             realms.add(t);
         }
         view.put("kingdoms", realms);
@@ -193,6 +205,18 @@ public final class AtlasViews {
                 }
             }
             view.put("claims", claims);
+            var vassals = new ListTag();
+            for (var vc : feudal.allVassalContracts()) {
+                if (ids.contains(vc.vassalKingdomId()) || ids.contains(vc.suzerainKingdomId())) {
+                    var t = new CompoundTag();
+                    t.putUUID("vassal", vc.vassalKingdomId());
+                    t.putUUID("suzerain", vc.suzerainKingdomId());
+                    t.putInt("tributePercent", vc.tributePercent());
+                    t.putLong("startDay", vc.startDay());
+                    vassals.add(t);
+                }
+            }
+            view.put("vassals", vassals);
         }
         request.event().ifPresent(id -> {
             var event = HistoryHooks.store(level).get(id);
@@ -350,6 +374,23 @@ public final class AtlasViews {
                     claims.add(t);
                 }
                 out.put("claims", claims);
+                var myContract = feudal.vassalContract(id);
+                if (myContract != null) {
+                    out.putUUID("suzerain", myContract.suzerainKingdomId());
+                    var suzRealm = data.kingdom(myContract.suzerainKingdomId());
+                    out.putString("suzerainName", suzRealm == null ? "?" : suzRealm.name());
+                    out.putInt("tributePercent", myContract.tributePercent());
+                }
+                var myVassals = new ListTag();
+                for (var vc : feudal.vassalsOf(id)) {
+                    var t = new CompoundTag();
+                    t.putUUID("vassal", vc.vassalKingdomId());
+                    var vasRealm = data.kingdom(vc.vassalKingdomId());
+                    t.putString("vassalName", vasRealm == null ? "?" : vasRealm.name());
+                    t.putInt("tributePercent", vc.tributePercent());
+                    myVassals.add(t);
+                }
+                out.put("vassals", myVassals);
             }
         }
         return out;

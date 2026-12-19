@@ -126,19 +126,26 @@ public final class AutonomyService {
             return PeaceDecision.NONE;
         Kingdom attacker = data.kingdom(war.attackerKingdom()), defender = data.kingdom(war.defenderKingdom());
         if (npcAttacker) {
+            boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+            var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+            var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
+            boolean independenceWar = feudal != null && feudal.isIndependenceWar(war.id());
+            int truceDays = independenceWar ? Math.max(s.truceDays(), feudalCfg.independenceTruceDays()) : s.truceDays();
             try {
-                data.peace(war.id(), KingdomSavedData.NPC_PEACE_REASON, s.truceDays());
+                data.peace(war.id(), KingdomSavedData.NPC_PEACE_REASON, truceDays);
             } catch (IllegalArgumentException raidsRunning) {
                 return PeaceDecision.NONE;
             } // Retried at the next evaluation.
             DiplomacyService.treaty(level, data, war);
+            if (independenceWar)
+                com.millenairekingdoms.feudal.VassalService.onWarPeace(level, data, feudal, war, feudalCfg);
             LOGGER.info("[Kingdoms] {} made peace with {} ({}); truce {} days.", attacker.name(), defender.name(),
-                    motive.reason(), s.truceDays());
+                    motive.reason(), truceDays);
             PoliticsService.notifyRuler(level, defender.id(),
                     com.millenairekingdoms.localization.PublicText
                             .of("%s%s made peace with your kingdom (%s). Truce: %s days.", TAG, attacker.name(),
                                     com.millenairekingdoms.localization.PublicText.error(motive.reason()),
-                                    s.truceDays())
+                                    truceDays)
                             .withStyle(ChatFormatting.GREEN));
             return PeaceDecision.MADE;
         }
@@ -170,6 +177,10 @@ public final class AutonomyService {
         Village capital = PoliticsService.village(level, k.capital());
         if (capital == null)
             return null;
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
+        var myVassal = feudal == null ? null : com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, k.id());
         Kingdom best = null;
         int bestRelation = 0;
         double bestDistance = 0;
@@ -177,11 +188,35 @@ public final class AutonomyService {
             if (t.id().equals(k.id()) || t.fallen() || !t.active() || data.activeWar(t.id()) != null
                     || data.truceUntil(k.id(), t.id()) > day)
                 continue;
+            if (myVassal != null) {
+                if (!t.id().equals(myVassal.suzerainKingdomId())
+                        || Military.strength(level, data, k.id()) * 4L < Military.defence(level, data, t.id()) * 3L)
+                    continue;
+            }
+            Kingdom effectiveDefender = t;
+            if (myVassal == null && feudal != null) {
+                var tv = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, t.id());
+                if (tv != null) {
+                    if (tv.suzerainKingdomId().equals(k.id()))
+                        continue;
+                    if (feudalCfg.vassalAutoDefense()
+                            && data.activeWar(tv.suzerainKingdomId()) == null
+                            && data.activeConquests(tv.suzerainKingdomId()) == 0) {
+                        if (data.truceUntil(k.id(), tv.suzerainKingdomId()) > day)
+                            continue;
+                        Kingdom suz = data.kingdom(tv.suzerainKingdomId());
+                        if (suz != null && suz.active() && !suz.fallen())
+                            effectiveDefender = suz;
+                    }
+                }
+            }
             Village other = PoliticsService.village(level, t.capital());
             if (other == null)
                 continue;
             int relation = capital.getRelation(other.getId());
-            if (relation > s.warThreshold() || !neighbours(level, data, k, t) || !targetable(level, data, k, t))
+            if (relation > s.warThreshold()
+                    || !neighbours(level, data, k, effectiveDefender)
+                    || !targetable(level, data, k, effectiveDefender))
                 continue;
             double distance = capital.getCenter().distSqr(other.getCenter());
             if (best == null || relation < bestRelation || relation == bestRelation && distance < bestDistance) {
@@ -250,12 +285,23 @@ public final class AutonomyService {
             return null;
         War war;
         try {
-            war = data.declareWar(k.id(), t.id(), level.getGameTime());
+            if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                war = com.millenairekingdoms.feudal.VassalService.declareExternalWarWithFeudalRules(
+                        level, data, feudal, k.id(), t.id(), level.getGameTime(),
+                        com.millenairekingdoms.feudal.FeudalConfig.current());
+                if (feudal.isIndependenceWar(war.id()))
+                    return war;
+            } else {
+                war = data.declareWar(k.id(), t.id(), level.getGameTime());
+            }
         } catch (IllegalArgumentException refused) {
             return null;
         }
-        LOGGER.info("[Kingdoms] {} declared war on {} (relation {}).", k.name(), t.name(), relation(level, k, t));
-        PoliticsService.notifyRuler(level, t.id(),
+        Kingdom def = data.kingdom(war.defenderKingdom());
+        LOGGER.info("[Kingdoms] {} declared war on {} (relation {}).", k.name(), def == null ? t.name() : def.name(),
+                relation(level, k, t));
+        PoliticsService.notifyRuler(level, war.defenderKingdom(),
                 com.millenairekingdoms.localization.PublicText.of("%s%s declared war on your kingdom.", TAG, k.name())
                         .withStyle(ChatFormatting.RED));
         return war;

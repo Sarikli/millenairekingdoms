@@ -97,6 +97,18 @@ public final class RoadRouteSolver {
         return stitch(roads, path, id -> center(level, id));
     }
 
+    /** Stitched cross-border road route connecting a vassal and its suzerain, or {@code null} if unlinked. */
+    public static Route tributeRoute(ServerLevel level, UUID vassalKingdom, UUID suzerainKingdom, UUID from, UUID to) {
+        if (!RoadConfig.current().enabled() || vassalKingdom == null || suzerainKingdom == null)
+            return null;
+        KingdomSavedData data = KingdomSavedData.get(level);
+        RoadSavedData roads = RoadSavedData.get(level);
+        List<UUID> path = roads.shortestAllowedPath(data, java.util.Set.of(vassalKingdom, suzerainKingdom), from, to);
+        if (path.size() < 2)
+            return null;
+        return stitch(roads, path, id -> center(level, id));
+    }
+
     /**
      * Army route: friendly roads from {@code source} to the reachable member village nearest {@code targetCenter}, then a
      * chunk-free planned approach to the target, cut at the first step within {@code arrivalRadius} of its center.

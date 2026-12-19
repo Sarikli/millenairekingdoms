@@ -30,13 +30,20 @@ public final class KingdomDay {
             data.startDay(day, Map.of());
         else if (day > data.day())
             run(level, data, day);
-        else if (level.getGameTime() % DELIVERY_RETRY_TICKS == 0) {
-            if (!data.owed().isEmpty())
-                EconomyService.deliverAll(level, data);
+        else {
             if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
-                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-                if (!feudal.localOwed().isEmpty())
-                    com.millenairekingdoms.feudal.FiefService.deliverAll(level, feudal);
+                com.millenairekingdoms.feudal.VassalService.tick(level, data);
+            }
+            if (level.getGameTime() % DELIVERY_RETRY_TICKS == 0) {
+                if (!data.owed().isEmpty())
+                    EconomyService.deliverAll(level, data);
+                if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+                    var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+                    if (!feudal.localOwed().isEmpty())
+                        com.millenairekingdoms.feudal.FiefService.deliverAll(level, feudal);
+                    if (!feudal.crownOwed().isEmpty())
+                        com.millenairekingdoms.feudal.VassalService.deliverAllCrownOwed(level, data, feudal);
+                }
             }
         }
     }
@@ -70,6 +77,12 @@ public final class KingdomDay {
             com.millenairekingdoms.feudal.FiefService.runDay(level, data, day);
         } catch (RuntimeException e) {
             LOGGER.error("[Kingdoms] Daily regional fief tax delivery of day {} failed; pending balances stay owed.",
+                    day, e);
+        }
+        try {
+            com.millenairekingdoms.feudal.VassalService.runDay(level, data, day);
+        } catch (RuntimeException e) {
+            LOGGER.error("[Kingdoms] Daily vassal tribute processing of day {} failed; pending balances stay owed.",
                     day, e);
         }
         int released = data.releaseUnruledJoinRequests();

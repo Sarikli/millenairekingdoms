@@ -87,14 +87,44 @@ public final class FeudalSavedData extends SavedData {
         }
     }
 
+    public enum TributeStatus {
+        IN_TRANSIT,
+        DELIVERED,
+        AMBUSHED,
+        CANCELLED
+    }
+
+    public record TributeShipment(UUID id, UUID vassalKingdomId, UUID suzerainKingdomId, UUID sourceCapitalId,
+            UUID destinationCapitalId, long amountDeniers, long dispatchedDay, long dispatchedTick, long dueTick,
+            TributeStatus status) {
+        public TributeShipment {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(vassalKingdomId, "vassalKingdomId");
+            Objects.requireNonNull(suzerainKingdomId, "suzerainKingdomId");
+            Objects.requireNonNull(sourceCapitalId, "sourceCapitalId");
+            Objects.requireNonNull(destinationCapitalId, "destinationCapitalId");
+            Objects.requireNonNull(status, "status");
+            amountDeniers = Math.max(0L, amountDeniers);
+        }
+
+        public boolean terminal() {
+            return status != TributeStatus.IN_TRANSIT;
+        }
+    }
+
     private record DirectedPair(UUID from, UUID to) {}
 
     private long lastProcessedDay = -1L;
     private long lastFiefTaxDay = -1L;
+    private long lastVassalDay = -1L;
     private final Map<UUID, VillageLoyaltyState> villages = new LinkedHashMap<>();
     private final Map<UUID, Fief> fiefs = new LinkedHashMap<>();
     private final Map<UUID, Long> localOwed = new LinkedHashMap<>();
     private final Map<UUID, VassalContract> vassals = new LinkedHashMap<>();
+    private final Map<UUID, Long> tributeAccrued = new LinkedHashMap<>();
+    private final Map<UUID, Long> crownOwed = new LinkedHashMap<>();
+    private final Map<UUID, TributeShipment> tributeShipments = new LinkedHashMap<>();
+    private final Set<UUID> independenceWars = new LinkedHashSet<>();
     private final Map<DirectedPair, CrownClaim> claims = new LinkedHashMap<>();
     private final Map<Pair, DefensivePact> pacts = new LinkedHashMap<>();
 
@@ -126,6 +156,148 @@ public final class FeudalSavedData extends SavedData {
             this.lastFiefTaxDay = day;
             setDirty();
         }
+    }
+
+    public long lastVassalDay() {
+        return lastVassalDay;
+    }
+
+    public void setLastVassalDay(long day) {
+        if (this.lastVassalDay != day) {
+            this.lastVassalDay = day;
+            setDirty();
+        }
+    }
+
+    public long tributeAccrued(UUID vassalKingdomId) {
+        return vassalKingdomId == null ? 0L : tributeAccrued.getOrDefault(vassalKingdomId, 0L);
+    }
+
+    public Map<UUID, Long> tributeAccrued() {
+        return Map.copyOf(tributeAccrued);
+    }
+
+    public void addTributeAccrued(UUID vassalKingdomId, long amount) {
+        if (vassalKingdomId == null || amount <= 0L)
+            return;
+        tributeAccrued.merge(vassalKingdomId, amount, Math::addExact);
+        setDirty();
+    }
+
+    public long clearTributeAccrued(UUID vassalKingdomId) {
+        if (vassalKingdomId == null)
+            return 0L;
+        Long removed = tributeAccrued.remove(vassalKingdomId);
+        if (removed != null && removed > 0L) {
+            setDirty();
+            return removed;
+        }
+        return 0L;
+    }
+
+    public long crownOwed(UUID kingdomId) {
+        return kingdomId == null ? 0L : crownOwed.getOrDefault(kingdomId, 0L);
+    }
+
+    public Map<UUID, Long> crownOwed() {
+        return Map.copyOf(crownOwed);
+    }
+
+    public void addCrownOwed(UUID kingdomId, long amount) {
+        if (kingdomId == null || amount <= 0L)
+            return;
+        crownOwed.merge(kingdomId, amount, Math::addExact);
+        setDirty();
+    }
+
+    public void consumeCrownOwed(UUID kingdomId, long delivered) {
+        if (kingdomId == null || delivered <= 0L)
+            return;
+        long current = crownOwed.getOrDefault(kingdomId, 0L);
+        if (current <= 0L)
+            return;
+        long remaining = current - delivered;
+        if (remaining <= 0L)
+            crownOwed.remove(kingdomId);
+        else
+            crownOwed.put(kingdomId, remaining);
+        setDirty();
+    }
+
+    public TributeShipment tributeShipment(UUID id) {
+        return id == null ? null : tributeShipments.get(id);
+    }
+
+    public TributeShipment activeTributeForVassal(UUID vassalKingdomId) {
+        if (vassalKingdomId == null)
+            return null;
+        for (TributeShipment ts : tributeShipments.values()) {
+            if (vassalKingdomId.equals(ts.vassalKingdomId()) && ts.status() == TributeStatus.IN_TRANSIT)
+                return ts;
+        }
+        return null;
+    }
+
+    public List<TributeShipment> inTransitTributeShipments() {
+        List<TributeShipment> out = new ArrayList<>();
+        for (TributeShipment ts : tributeShipments.values()) {
+            if (ts.status() == TributeStatus.IN_TRANSIT)
+                out.add(ts);
+        }
+        return List.copyOf(out);
+    }
+
+    public List<TributeShipment> allTributeShipments() {
+        return List.copyOf(tributeShipments.values());
+    }
+
+    public void putTributeShipment(TributeShipment shipment) {
+        Objects.requireNonNull(shipment, "shipment");
+        tributeShipments.put(shipment.id(), shipment);
+        setDirty();
+    }
+
+    public TributeShipment removeTributeShipment(UUID id) {
+        if (id == null)
+            return null;
+        TributeShipment removed = tributeShipments.remove(id);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public void pruneTerminalTributeShipments(int maxTerminal) {
+        int cap = Math.max(0, maxTerminal);
+        List<UUID> terminalIds = new ArrayList<>();
+        for (TributeShipment ts : tributeShipments.values()) {
+            if (ts.terminal())
+                terminalIds.add(ts.id());
+        }
+        int excess = terminalIds.size() - cap;
+        if (excess <= 0)
+            return;
+        for (int i = 0; i < excess; i++) {
+            tributeShipments.remove(terminalIds.get(i));
+        }
+        setDirty();
+    }
+
+    public boolean isIndependenceWar(UUID warId) {
+        return warId != null && independenceWars.contains(warId);
+    }
+
+    public void markIndependenceWar(UUID warId) {
+        if (warId != null && independenceWars.add(warId))
+            setDirty();
+    }
+
+    public void unmarkIndependenceWar(UUID warId) {
+        if (warId != null && independenceWars.remove(warId))
+            setDirty();
+    }
+
+    public Set<UUID> independenceWars() {
+        return Set.copyOf(independenceWars);
     }
 
     public long localOwed(UUID villageId) {
@@ -445,6 +617,55 @@ public final class FeudalSavedData extends SavedData {
             owedList.add(ot);
         }
         tag.put("localOwed", owedList);
+
+        tag.putLong("lastVassalDay", lastVassalDay);
+
+        ListTag accruedList = new ListTag();
+        for (var entry : tributeAccrued.entrySet()) {
+            if (entry.getValue() <= 0L)
+                continue;
+            CompoundTag at = new CompoundTag();
+            at.putUUID("kingdomId", entry.getKey());
+            at.putLong("deniers", entry.getValue());
+            accruedList.add(at);
+        }
+        tag.put("tributeAccrued", accruedList);
+
+        ListTag crownOwedList = new ListTag();
+        for (var entry : crownOwed.entrySet()) {
+            if (entry.getValue() <= 0L)
+                continue;
+            CompoundTag ct = new CompoundTag();
+            ct.putUUID("kingdomId", entry.getKey());
+            ct.putLong("deniers", entry.getValue());
+            crownOwedList.add(ct);
+        }
+        tag.put("crownOwed", crownOwedList);
+
+        ListTag tsList = new ListTag();
+        for (TributeShipment ts : tributeShipments.values()) {
+            CompoundTag tt = new CompoundTag();
+            tt.putUUID("id", ts.id());
+            tt.putUUID("vassalKingdomId", ts.vassalKingdomId());
+            tt.putUUID("suzerainKingdomId", ts.suzerainKingdomId());
+            tt.putUUID("sourceCapitalId", ts.sourceCapitalId());
+            tt.putUUID("destinationCapitalId", ts.destinationCapitalId());
+            tt.putLong("amountDeniers", ts.amountDeniers());
+            tt.putLong("dispatchedDay", ts.dispatchedDay());
+            tt.putLong("dispatchedTick", ts.dispatchedTick());
+            tt.putLong("dueTick", ts.dueTick());
+            tt.putString("status", ts.status().name());
+            tsList.add(tt);
+        }
+        tag.put("tributeShipments", tsList);
+
+        ListTag indList = new ListTag();
+        for (UUID warId : independenceWars) {
+            CompoundTag wt = new CompoundTag();
+            wt.putUUID("warId", warId);
+            indList.add(wt);
+        }
+        tag.put("independenceWars", indList);
         return tag;
     }
 
@@ -542,6 +763,61 @@ public final class FeudalSavedData extends SavedData {
             long deniers = ot.getLong("deniers");
             if (deniers > 0L)
                 data.localOwed.put(ot.getUUID("villageId"), deniers);
+        }
+
+        data.lastVassalDay = tag.contains("lastVassalDay", Tag.TAG_LONG) ? tag.getLong("lastVassalDay") : -1L;
+
+        ListTag accruedList = tag.getList("tributeAccrued", Tag.TAG_COMPOUND);
+        for (int i = 0; i < accruedList.size(); i++) {
+            CompoundTag at = accruedList.getCompound(i);
+            if (!at.hasUUID("kingdomId"))
+                continue;
+            long deniers = at.getLong("deniers");
+            if (deniers > 0L)
+                data.tributeAccrued.put(at.getUUID("kingdomId"), deniers);
+        }
+
+        ListTag crownOwedList = tag.getList("crownOwed", Tag.TAG_COMPOUND);
+        for (int i = 0; i < crownOwedList.size(); i++) {
+            CompoundTag ct = crownOwedList.getCompound(i);
+            if (!ct.hasUUID("kingdomId"))
+                continue;
+            long deniers = ct.getLong("deniers");
+            if (deniers > 0L)
+                data.crownOwed.put(ct.getUUID("kingdomId"), deniers);
+        }
+
+        ListTag tsList = tag.getList("tributeShipments", Tag.TAG_COMPOUND);
+        for (int i = 0; i < tsList.size(); i++) {
+            CompoundTag tt = tsList.getCompound(i);
+            if (!tt.hasUUID("id") || !tt.hasUUID("vassalKingdomId") || !tt.hasUUID("suzerainKingdomId")
+                    || !tt.hasUUID("sourceCapitalId") || !tt.hasUUID("destinationCapitalId"))
+                continue;
+            TributeStatus status = TributeStatus.IN_TRANSIT;
+            try {
+                status = TributeStatus.valueOf(tt.getString("status"));
+            } catch (IllegalArgumentException ignored) {
+                continue;
+            }
+            TributeShipment ts = new TributeShipment(
+                    tt.getUUID("id"),
+                    tt.getUUID("vassalKingdomId"),
+                    tt.getUUID("suzerainKingdomId"),
+                    tt.getUUID("sourceCapitalId"),
+                    tt.getUUID("destinationCapitalId"),
+                    tt.getLong("amountDeniers"),
+                    tt.getLong("dispatchedDay"),
+                    tt.getLong("dispatchedTick"),
+                    tt.getLong("dueTick"),
+                    status);
+            data.tributeShipments.put(ts.id(), ts);
+        }
+
+        ListTag indList = tag.getList("independenceWars", Tag.TAG_COMPOUND);
+        for (int i = 0; i < indList.size(); i++) {
+            CompoundTag wt = indList.getCompound(i);
+            if (wt.hasUUID("warId"))
+                data.independenceWars.add(wt.getUUID("warId"));
         }
         return data;
     }

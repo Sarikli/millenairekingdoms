@@ -423,6 +423,45 @@ public final class RoadSavedData extends SavedData {
         return List.copyOf(reversed);
     }
 
+    /**
+     * BFS shortest hop path {@code from -> ... -> to} over completed road segments whose endpoints both belong to
+     * {@code allowedKingdoms}. Returns an empty list when unlinked or invalid.
+     */
+    public List<UUID> shortestAllowedPath(KingdomSavedData kingdomData, Set<UUID> allowedKingdoms, UUID from, UUID to) {
+        if (kingdomData == null || allowedKingdoms == null || allowedKingdoms.isEmpty()
+                || from == null || to == null || from.equals(to))
+            return List.of();
+        UUID ownerFrom = kingdomData.owner(from);
+        UUID ownerTo = kingdomData.owner(to);
+        if (ownerFrom == null || ownerTo == null
+                || !allowedKingdoms.contains(ownerFrom) || !allowedKingdoms.contains(ownerTo))
+            return List.of();
+        Map<UUID, List<UUID>> adj = allowedCompletedGraph(kingdomData, allowedKingdoms);
+        Map<UUID, UUID> parent = bfs(adj, from);
+        if (!parent.containsKey(to))
+            return List.of();
+        List<UUID> path = new ArrayList<>();
+        for (UUID cur = to; cur != null; cur = parent.get(cur))
+            path.add(cur);
+        Collections.reverse(path);
+        return List.copyOf(path);
+    }
+
+    private Map<UUID, List<UUID>> allowedCompletedGraph(KingdomSavedData kingdomData, Set<UUID> allowedKingdoms) {
+        Map<UUID, List<UUID>> adj = new HashMap<>();
+        for (RoadSegment seg : segments.values()) {
+            if (!seg.isCompleted())
+                continue;
+            UUID oa = kingdomData.owner(seg.villageA());
+            UUID ob = kingdomData.owner(seg.villageB());
+            if (oa == null || ob == null || !allowedKingdoms.contains(oa) || !allowedKingdoms.contains(ob))
+                continue;
+            adj.computeIfAbsent(seg.villageA(), k -> new ArrayList<>()).add(seg.villageB());
+            adj.computeIfAbsent(seg.villageB(), k -> new ArrayList<>()).add(seg.villageA());
+        }
+        return adj;
+    }
+
     private Map<UUID, List<UUID>> friendlyCompletedGraph(KingdomSavedData kingdomData, UUID kingdomId) {
         Map<UUID, List<UUID>> adj = new HashMap<>();
         for (RoadSegment seg : segments.values()) {

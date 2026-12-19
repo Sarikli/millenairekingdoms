@@ -98,6 +98,61 @@ public final class MarchService {
         return caravan;
     }
 
+    /** Ensures an in-transit, road-linked vassal tribute shipment has a physical caravan record. */
+    public static March ensureTributeCaravan(ServerLevel level,
+            com.millenairekingdoms.feudal.FeudalSavedData.TributeShipment shipment) {
+        if (!MarchConfig.current().caravans() || shipment == null
+                || shipment.status() != com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus.IN_TRANSIT)
+            return null;
+        var data = MarchSavedData.get(level);
+        var id = shipment.id();
+        var existing = data.march(id);
+        if (existing != null)
+            return existing;
+        long now = level.getGameTime();
+        var misses = NO_ROUTE.computeIfAbsent(level, k -> new HashMap<>());
+        Long retry = misses.get(id);
+        if (retry != null && now < retry)
+            return null;
+        RoadRouteSolver.Route route;
+        try {
+            route = RoadRouteSolver.tributeRoute(level, shipment.vassalKingdomId(), shipment.suzerainKingdomId(),
+                    shipment.sourceCapitalId(), shipment.destinationCapitalId());
+        } catch (RuntimeException failure) {
+            route = null;
+        }
+        if (route == null) {
+            misses.put(id, now + NO_ROUTE_RETRY);
+            return null;
+        }
+        misses.remove(id);
+        Village source = PoliticsService.village(level, shipment.sourceCapitalId());
+        String culture = source == null || source.getCultureId() == null ? "" : source.getCultureId().toString();
+        long amount = shipment.amountDeniers();
+        int mules = amount <= 64L ? 1 : amount <= 256L ? 2 : 3;
+        var caravan = new March(id, Kind.CARAVAN, shipment.vassalKingdomId(), shipment.sourceCapitalId(),
+                shipment.destinationCapitalId(), culture, route.steps(), route.stops(), now, amount, mules,
+                List.of("tribute:" + shipment.suzerainKingdomId()));
+        caravan.setEtaTick(shipment.dueTick());
+        double elapsed = Math.clamp((double) (now - shipment.dispatchedTick())
+                / Math.max(1L, shipment.dueTick() - shipment.dispatchedTick()), 0.0, 1.0);
+        caravan.setStepIndex((int) Math.floor(elapsed * caravan.lastIndex()));
+        skipPassedStops(caravan);
+        data.put(caravan);
+        return caravan;
+    }
+
+    /** For a tribute caravan, returns the receiving suzerain kingdom UUID; otherwise null. */
+    public static UUID caravanBeneficiaryKingdom(ServerLevel level, March caravan) {
+        if (caravan != null && caravan.kind() == Kind.CARAVAN
+                && com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            var ts = com.millenairekingdoms.feudal.FeudalSavedData.get(level).tributeShipment(caravan.id());
+            if (ts != null)
+                return ts.suzerainKingdomId();
+        }
+        return null;
+    }
+
     /** Physically watched caravans still walking hold delivery until they reach the destination square. */
     public static boolean holdsDelivery(ServerLevel level, UUID shipment) {
         var caravan = MarchSavedData.get(level).march(shipment);
@@ -130,6 +185,14 @@ public final class MarchService {
             boolean dropGoods, UUID actorId, String actorName) {
         if (caravan == null || caravan.kind() != Kind.CARAVAN)
             return false;
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            var tribute = feudal.tributeShipment(caravan.id());
+            if (tribute != null) {
+                return ambushTributeCaravan(level, feudal, caravan, tribute, where, ambusher, dropGoods, actorId,
+                        actorName);
+            }
+        }
         RoyalShipmentStore.Entry settled;
         try {
             settled = new RoyalShipmentService(level).ambush(caravan.id(), where);
@@ -179,6 +242,53 @@ public final class MarchService {
                         .withStyle(ChatFormatting.RED));
         LOGGER.info("[Kingdoms] Caravan {} ambushed at {} by {} ({} seized).", caravan.id(), where.toShortString(),
                 ambusher != null ? ambusher : attackerLabel(level, null, actorName), seized);
+        return true;
+    }
+
+    private static boolean ambushTributeCaravan(ServerLevel level,
+            com.millenairekingdoms.feudal.FeudalSavedData feudal, March caravan,
+            com.millenairekingdoms.feudal.FeudalSavedData.TributeShipment tribute, BlockPos where, UUID ambusher,
+            boolean dropGoods, UUID actorId, String actorName) {
+        if (tribute.status() != com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus.IN_TRANSIT)
+            return false;
+        feudal.putTributeShipment(new com.millenairekingdoms.feudal.FeudalSavedData.TributeShipment(
+                tribute.id(), tribute.vassalKingdomId(), tribute.suzerainKingdomId(), tribute.sourceCapitalId(),
+                tribute.destinationCapitalId(), tribute.amountDeniers(), tribute.dispatchedDay(),
+                tribute.dispatchedTick(), tribute.dueTick(),
+                com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus.AMBUSHED));
+        long amount = tribute.amountDeniers();
+        if (dropGoods && level.hasChunkAt(where)) {
+            for (ItemStack coins : coinStacks(amount))
+                level.addFreshEntity(new ItemEntity(
+                        level, where.getX() + 0.5, where.getY() + 0.5, where.getZ() + 0.5, coins));
+        } else if (!dropGoods && ambusher != null && amount > 0L) {
+            feudal.addCrownOwed(ambusher, amount);
+            com.millenairekingdoms.feudal.VassalService.deliverCrownOwed(
+                    level, KingdomSavedData.get(level), feudal, ambusher);
+        }
+        MarchRuntime.despawn(level, caravan.id(), false);
+        MarchSavedData.get(level).remove(caravan.id());
+        var facts = new HashMap<String, String>();
+        facts.put("mode", "TRIBUTE_CARAVAN_AMBUSH");
+        facts.put("tributeSeized", Long.toString(amount));
+        facts.put("suzerain", tribute.suzerainKingdomId().toString());
+        facts.put("x", Integer.toString(where.getX()));
+        facts.put("z", Integer.toString(where.getZ()));
+        if (actorName != null && !actorName.isBlank())
+            facts.put("attacker", actorName);
+        String reason = ambusher != null ? "WARTIME_CARAVAN_AMBUSH" : "BANDIT_CARAVAN_AMBUSH";
+        record(level, "tribute-ambush:" + caravan.id(), ambusher, caravan.kingdom(),
+                List.of(caravan.source(), caravan.destination()), reason, "CARAVAN_AMBUSHED", facts, actorId,
+                actorName);
+        Component alert = Component.translatableWithFallback("millenairekingdoms.feudal.tribute_ambushed",
+                        "[Kingdoms] Tribute caravan from %s to %s (%s deniers) was ambushed by %s.",
+                        name(level, caravan.source()), name(level, caravan.destination()), amount,
+                        attackerLabel(level, ambusher, actorName))
+                .withStyle(ChatFormatting.RED);
+        tellKingdom(level, tribute.vassalKingdomId(), alert);
+        tellKingdom(level, tribute.suzerainKingdomId(), alert);
+        LOGGER.info("[Kingdoms] Tribute caravan {} ambushed at {} by {} ({} deniers seized).", caravan.id(),
+                where.toShortString(), ambusher != null ? ambusher : attackerLabel(level, null, actorName), amount);
         return true;
     }
 
@@ -445,7 +555,10 @@ public final class MarchService {
             if (!a.marching())
                 continue;
             for (March c : data.of(Kind.CARAVAN)) {
-                if (!c.marching() || only != null && !only.contains(c.id()) || !atWar(kingdoms, a.kingdom(), c.kingdom())
+                UUID beneficiary = caravanBeneficiaryKingdom(level, c);
+                boolean hostileCaravan = atWar(kingdoms, a.kingdom(), c.kingdom())
+                        || (beneficiary != null && atWar(kingdoms, a.kingdom(), beneficiary));
+                if (!c.marching() || only != null && !only.contains(c.id()) || !hostileCaravan
                         || distSq(a.position(), c.position()) > radiusSq)
                     continue;
                 if (MarchRuntime.isMaterialized(level, a.id()) && MarchRuntime.isMaterialized(level, c.id())) {
@@ -497,6 +610,18 @@ public final class MarchService {
         for (March m : data.all()) {
             boolean stale;
             if (m.kind() == Kind.CARAVAN) {
+                if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+                    var tribute = com.millenairekingdoms.feudal.FeudalSavedData.get(level).tributeShipment(m.id());
+                    if (tribute != null) {
+                        stale = tribute.status()
+                                != com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus.IN_TRANSIT;
+                        if (stale) {
+                            MarchRuntime.despawn(level, m.id(), false);
+                            data.remove(m.id());
+                        }
+                        continue;
+                    }
+                }
                 if (shipments == null) {
                     shipments = new HashMap<>();
                     var dir = RoyalShipmentService.directory(level);

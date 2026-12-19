@@ -104,7 +104,7 @@ public final class RoadService {
         if (villageAId == null || villageBId == null || villageAId.equals(villageBId))
             throw new KingdomException(
                     "millenairekingdoms.road.error.same_village", "Select two different member villages.");
-        if (!k.id().equals(data.owner(villageAId)) || !k.id().equals(data.owner(villageBId)))
+        if (!areEndpointsValidForRoad(level, data, k.id(), villageAId, villageBId))
             throw new KingdomException(
                     "millenairekingdoms.road.error.not_members", "Both villages must belong to this kingdom.");
         RoadSavedData roadData = RoadSavedData.get(level);
@@ -311,8 +311,7 @@ public final class RoadService {
             RoadSegment seg, RoadConfig.Settings cfg) {
         Kingdom k = kingdomData.kingdom(seg.kingdomId());
         if (k == null || !k.active() || k.fallen()
-                || !seg.kingdomId().equals(kingdomData.owner(seg.villageA()))
-                || !seg.kingdomId().equals(kingdomData.owner(seg.villageB()))) {
+                || !areEndpointsValidForRoad(level, kingdomData, seg.kingdomId(), seg.villageA(), seg.villageB())) {
             seg.setStatus(Status.CANCELLED);
             seg.setUpdatedGameTime(level.getGameTime());
             roadData.setDirty();
@@ -403,8 +402,7 @@ public final class RoadService {
         for (RoadSegment seg : active) {
             Kingdom k = kingdomData.kingdom(seg.kingdomId());
             if (k == null || !k.active() || k.fallen()
-                    || !seg.kingdomId().equals(kingdomData.owner(seg.villageA()))
-                    || !seg.kingdomId().equals(kingdomData.owner(seg.villageB()))) {
+                    || !areEndpointsValidForRoad(level, kingdomData, seg.kingdomId(), seg.villageA(), seg.villageB())) {
                 seg.setStatus(Status.CANCELLED);
                 seg.setUpdatedGameTime(now);
                 roadData.setDirty();
@@ -445,6 +443,23 @@ public final class RoadService {
                 }
             }
         }
+    }
+
+    private static boolean areEndpointsValidForRoad(ServerLevel level, KingdomSavedData data, UUID builderKingdomId,
+            UUID villageA, UUID villageB) {
+        UUID ownerA = data.owner(villageA);
+        UUID ownerB = data.owner(villageB);
+        if (ownerA == null || ownerB == null)
+            return false;
+        if (builderKingdomId.equals(ownerA) && builderKingdomId.equals(ownerB))
+            return true;
+        if (!builderKingdomId.equals(ownerA) && !builderKingdomId.equals(ownerB))
+            return false;
+        if (!com.millenairekingdoms.feudal.FeudalConfig.current().enabled())
+            return false;
+        UUID other = builderKingdomId.equals(ownerA) ? ownerB : ownerA;
+        return com.millenairekingdoms.feudal.VassalService.areFeudallyLinked(
+                data, com.millenairekingdoms.feudal.FeudalSavedData.get(level), builderKingdomId, other);
     }
 
     private static int tryStartNpcRoad(ServerLevel level, KingdomSavedData kingdomData, RoadSavedData roadData,

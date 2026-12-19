@@ -34,6 +34,11 @@ public final class FeudalConfig {
     public static ModConfigSpec.IntValue CROWN_CLAIM_DURATION_DAYS;
     public static ModConfigSpec.IntValue SHATTER_MIN_VILLAGES;
     public static ModConfigSpec.IntValue SHATTER_LOW_LOYALTY_AVERAGE;
+    public static ModConfigSpec.IntValue VASSAL_DEFAULT_TRIBUTE_PERCENT;
+    public static ModConfigSpec.IntValue VASSAL_TRIBUTE_INTERVAL_DAYS;
+    public static ModConfigSpec.BooleanValue VASSAL_AUTO_DEFENSE;
+    public static ModConfigSpec.IntValue INDEPENDENCE_HOLD_DAYS;
+    public static ModConfigSpec.IntValue INDEPENDENCE_TRUCE_DAYS;
 
     public record Settings(boolean enabled, int fullAuthorityDistance, int roadFullAuthorityDistance,
             int authorityFalloffDistance, double minDistanceAuthority, double roadAuthorityBonus, int defaultLoyalty,
@@ -43,10 +48,12 @@ public final class FeudalConfig {
             int warExhaustionStartDays, int raidLossMemoryDays, int raidLossDailyPenalty, int bankruptDailyPenalty,
             int unrestThreshold, int criticalUnrestThreshold, int fiefMinSeatLevel, int fiefMaxAttachDistance,
             int fiefCrownTaxPercent, int fiefSeatAutonomyBonus, int fiefRevokeLoyaltyPenalty,
-            int crownClaimDurationDays, int shatterMinVillages, int shatterLowLoyaltyAverage) {
+            int crownClaimDurationDays, int shatterMinVillages, int shatterLowLoyaltyAverage,
+            int vassalDefaultTributePercent, int vassalTributeIntervalDays, boolean vassalAutoDefense,
+            int independenceHoldDays, int independenceTruceDays) {
         public static final Settings DEFAULT = new Settings(
                 true, 200, 450, 600, 0.20, 0.20, 75, 45, 3, 60, 2, 1, 1, 10, 4, 4, 10, 10, 3, 2, 40, 20,
-                3, 600, 50, 2, 20, 45, 5, 30);
+                3, 600, 50, 2, 20, 45, 5, 30, 25, 1, true, 12, 20);
     }
 
     private FeudalConfig() {}
@@ -114,6 +121,16 @@ public final class FeudalConfig {
                 .defineInRange("shatterMinVillages", 5, 4, 50);
         SHATTER_LOW_LOYALTY_AVERAGE = b.comment("Maximum average non-capital loyalty eligible to trigger imperial realm shattering.")
                 .defineInRange("shatterLowLoyaltyAverage", 30, 5, 60);
+        VASSAL_DEFAULT_TRIBUTE_PERCENT = b.comment("Default percentage of daily gross income a vassal kingdom pays as tribute to its suzerain.")
+                .defineInRange("vassalDefaultTributePercent", 25, 0, 75);
+        VASSAL_TRIBUTE_INTERVAL_DAYS = b.comment("Kingdom days between dispatched vassal tribute caravans.")
+                .defineInRange("vassalTributeIntervalDays", 1, 1, 30);
+        VASSAL_AUTO_DEFENSE = b.comment("If true, external war declarations against a vassal are intercepted by its free suzerain.")
+                .define("vassalAutoDefense", true);
+        INDEPENDENCE_HOLD_DAYS = b.comment("Days a rebelling vassal must hold without its capital opening to win sovereignty.")
+                .defineInRange("independenceHoldDays", 12, 3, 60);
+        INDEPENDENCE_TRUCE_DAYS = b.comment("Truce duration in kingdom days granted after a vassal wins independence.")
+                .defineInRange("independenceTruceDays", 20, 0, 120);
         b.pop();
     }
 
@@ -148,6 +165,11 @@ public final class FeudalConfig {
                 FIEF_REVOKE_LOYALTY_PENALTY.get(),
                 CROWN_CLAIM_DURATION_DAYS.get(),
                 SHATTER_MIN_VILLAGES.get(),
-                SHATTER_LOW_LOYALTY_AVERAGE.get());
+                SHATTER_LOW_LOYALTY_AVERAGE.get(),
+                VASSAL_DEFAULT_TRIBUTE_PERCENT.get(),
+                VASSAL_TRIBUTE_INTERVAL_DAYS.get(),
+                VASSAL_AUTO_DEFENSE.get(),
+                INDEPENDENCE_HOLD_DAYS.get(),
+                INDEPENDENCE_TRUCE_DAYS.get());
     }
 }

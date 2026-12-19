@@ -68,6 +68,24 @@ public final class EconomyService {
 
     public static long dailyIncome(ServerLevel level, KingdomSavedData data,
             com.millenairekingdoms.feudal.FeudalSavedData feudalData, UUID kingdomId) {
+        long gross = grossDailyIncome(level, data, feudalData, kingdomId);
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        if (!feudalCfg.enabled() || feudalData == null || gross <= 0L)
+            return gross;
+        return Math.max(0L,
+                gross - com.millenairekingdoms.feudal.VassalService.dailyTributeWithheld(
+                        data, feudalData, kingdomId, gross));
+    }
+
+    /** Gross daily income before subtracting any vassal tribute owed to a suzerain. */
+    public static long grossDailyIncome(ServerLevel level, KingdomSavedData data, UUID kingdomId) {
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        var feudalData = feudalCfg.enabled() ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        return grossDailyIncome(level, data, feudalData, kingdomId);
+    }
+
+    public static long grossDailyIncome(ServerLevel level, KingdomSavedData data,
+            com.millenairekingdoms.feudal.FeudalSavedData feudalData, UUID kingdomId) {
         Kingdom kingdom = data.kingdom(kingdomId);
         if (kingdom == null || kingdom.fallen() || !kingdom.active())
             return 0;

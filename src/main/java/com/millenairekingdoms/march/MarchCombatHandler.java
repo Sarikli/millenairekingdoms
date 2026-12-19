@@ -184,9 +184,17 @@ final class MarchCombatHandler {
         if (m == null || attacker == null)
             return false;
         UUID side = allegiance(level, attacker);
-        if (attacker instanceof ServerPlayer)
-            return !m.kingdom().equals(side);
-        return MarchService.atWar(KingdomSavedData.get(level), side, m.kingdom());
+        UUID beneficiary = MarchService.caravanBeneficiaryKingdom(level, m);
+        KingdomSavedData kd = KingdomSavedData.get(level);
+        if (attacker instanceof ServerPlayer) {
+            if (m.kingdom().equals(side))
+                return false;
+            if (beneficiary != null && beneficiary.equals(side))
+                return MarchService.atWar(kd, side, m.kingdom());
+            return true;
+        }
+        return MarchService.atWar(kd, side, m.kingdom())
+                || (beneficiary != null && MarchService.atWar(kd, side, beneficiary));
     }
 
     static void onDeath(LivingDeathEvent event) {
@@ -212,8 +220,11 @@ final class MarchCombatHandler {
         Entity killer = event.getSource().getEntity();
         boolean enemy = hostile(level, victim, killer);
         UUID killerAllegiance = enemy ? allegiance(level, killer) : null;
+        KingdomSavedData kd = KingdomSavedData.get(level);
+        UUID beneficiary = m.kind() == Kind.CARAVAN ? MarchService.caravanBeneficiaryKingdom(level, m) : null;
         UUID side = killerAllegiance != null
-                && MarchService.atWar(KingdomSavedData.get(level), killerAllegiance, m.kingdom())
+                && (MarchService.atWar(kd, killerAllegiance, m.kingdom())
+                        || (beneficiary != null && MarchService.atWar(kd, killerAllegiance, beneficiary)))
                 ? killerAllegiance : null;
         UUID actorId = killer instanceof ServerPlayer player ? player.getUUID() : null;
         String actorName = killer instanceof ServerPlayer player ? player.getScoreboardName() : "";
