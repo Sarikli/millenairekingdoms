@@ -8,7 +8,6 @@ import com.millenairekingdoms.feudal.FeudalSavedData;
 import com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim;
 import com.millenairekingdoms.feudal.FeudalSavedData.DefensivePact;
 import com.millenairekingdoms.feudal.FeudalSavedData.DiplomaticProposal;
-import com.millenairekingdoms.feudal.FeudalSavedData.Fief;
 import com.millenairekingdoms.feudal.FeudalSavedData.PeaceProposal;
 import com.millenairekingdoms.feudal.FeudalSavedData.ReparationObligation;
 import com.millenairekingdoms.feudal.FeudalSavedData.TributeShipment;
@@ -54,8 +53,7 @@ public final class RoyalFeudalView {
                 && PoliticsService.reputation(level, kingdom, player.getUUID()) >= PoliticsService.DECISION_REPUTATION;
         out.putBoolean("isRuler", isRuler);
         out.putBoolean("canDecide", canDecide);
-        out.putInt("minSeatLevel", cfg.fiefMinSeatLevel());
-        out.putInt("maxAttachDistance", cfg.fiefMaxAttachDistance());
+        out.putInt("minSeatLevel", cfg.vassalMinCapitalLevel());
         out.putInt("defaultTributePercent", cfg.vassalDefaultTributePercent());
         out.putInt("taxReliefDays", cfg.taxReliefDurationDays());
 
@@ -73,8 +71,7 @@ public final class RoyalFeudalView {
         out.putLong("crownOwed", feudal.crownOwed(kingdomId));
 
         buildVillages(level, data, feudal, kingdom, day, cfg, canDecide, out);
-        buildFiefs(level, data, feudal, kingdom, day, cfg, out);
-        buildBonds(data, feudal, kingdomId, day, canDecide, out);
+        buildBonds(level, data, feudal, kingdomId, day, canDecide, cfg, out);
 
         if (isRuler) {
             ListTag proposals = new ListTag();
@@ -119,7 +116,6 @@ public final class RoyalFeudalView {
             AuthorityService.SeatContext ctx = AuthorityService.resolveSeat(level, data, feudal, kingdomId, vId);
             VillageLoyaltyState state = LoyaltyService.effectiveState(data, feudal, kingdomId, vId, cfg);
             LoyaltyService.LoyaltyBreakdown bd = LoyaltyService.breakdown(level, data, feudal, kingdomId, vId, day, cfg);
-            Fief fief = isCap ? null : feudal.fiefGoverningVillage(kingdomId, vId);
 
             CompoundTag vt = new CompoundTag();
             vt.putUUID("id", vId);
@@ -132,7 +128,6 @@ public final class RoyalFeudalView {
             vt.putInt("integrationPct", (int) Math.round(bd.integrationRatio() * 100.0));
             vt.putInt("distance", (int) Math.round(ctx.horizontalDistance()));
             vt.putString("seatName", villageName(level, ctx.governingSeatId()));
-            vt.putBoolean("governedByFief", ctx.governedByFiefSeat());
             vt.putBoolean("roadConnected", ctx.roadConnected());
             vt.putBoolean("sameCulture", ctx.sameCulture());
             vt.putBoolean("taxRelief", bd.taxReliefActive());
@@ -144,76 +139,17 @@ public final class RoyalFeudalView {
             vt.putInt("peaceBonus", bd.peaceBonus());
             vt.putInt("distPenalty", bd.distancePenalty());
             vt.putInt("cultPenalty", bd.culturePenalty());
-            if (fief != null) {
-                vt.putUUID("fiefId", fief.id());
-                vt.putString("fiefName", fief.name());
-                vt.putBoolean("isFiefSeat", vId.equals(fief.seatVillageId()));
-            }
-            vt.putBoolean("canBeSeat", !isCap && fief == null && levelNum >= cfg.fiefMinSeatLevel());
+            vt.putBoolean("canBeVassalCapital", !isCap && levelNum >= cfg.vassalMinCapitalLevel()
+                    && !data.involves(vId) && VassalService.activeContract(data, feudal, kingdomId) == null
+                    && feudal.vassalsOf(kingdomId).size() < cfg.maxVassalsPerSuzerain());
             vt.putBoolean("canGrantRelief", canDecide && !isCap && !bd.taxReliefActive());
             list.add(vt);
         }
         out.put("villages", list);
     }
 
-    private static void buildFiefs(ServerLevel level, KingdomSavedData data, FeudalSavedData feudal,
-            Kingdom kingdom, long day, FeudalConfig.Settings cfg, CompoundTag out) {
-        UUID kingdomId = kingdom.id();
-        List<Fief> fiefs = feudal.fiefsForKingdom(kingdomId).stream()
-                .sorted(Comparator.comparing(Fief::name).thenComparing(Fief::id))
-                .toList();
-        ListTag fiefList = new ListTag();
-        for (Fief f : fiefs) {
-            Village seat = PoliticsService.village(level, f.seatVillageId());
-            CompoundTag ft = new CompoundTag();
-            ft.putUUID("id", f.id());
-            ft.putString("name", f.name());
-            ft.putUUID("seatId", f.seatVillageId());
-            ft.putString("seatName", seat == null ? villageName(level, f.seatVillageId()) : PoliticsService.name(seat));
-            ft.putInt("seatLoyalty", LoyaltyService.effectiveState(data, feudal, kingdomId, f.seatVillageId(), cfg).loyalty());
-            ft.putLong("localOwed", feudal.localOwed(f.seatVillageId()));
-
-            ListTag attached = new ListTag();
-            List<UUID> sortedAttached = f.attachedVillages().stream()
-                    .sorted(Comparator.comparing(id -> villageName(level, id)))
-                    .toList();
-            for (UUID avId : sortedAttached) {
-                Village av = PoliticsService.village(level, avId);
-                CompoundTag at = new CompoundTag();
-                at.putUUID("id", avId);
-                at.putString("name", av == null ? villageName(level, avId) : PoliticsService.name(av));
-                at.putInt("loyalty", LoyaltyService.effectiveState(data, feudal, kingdomId, avId, cfg).loyalty());
-                at.putInt("distance", horizontalDistance(seat, av));
-                attached.add(at);
-            }
-            ft.put("attached", attached);
-            ft.putInt("attachedCount", attached.size());
-
-            ListTag attachable = new ListTag();
-            if (seat != null && seat.getCenter() != null) {
-                List<Village> candidates = data.members(kingdomId).stream()
-                        .filter(id -> !id.equals(kingdom.capital()) && feudal.fiefGoverningVillage(kingdomId, id) == null)
-                        .map(id -> PoliticsService.village(level, id))
-                        .filter(RoyalFeudalView::isPoliticalVillage)
-                        .filter(v -> horizontalDistance(seat, v) <= cfg.fiefMaxAttachDistance())
-                        .sorted(Comparator.comparing(PoliticsService::name))
-                        .toList();
-                for (Village cand : candidates) {
-                    CompoundTag ct = new CompoundTag();
-                    ct.putUUID("id", cand.getId().uuid());
-                    ct.putString("name", PoliticsService.name(cand));
-                    ct.putInt("distance", horizontalDistance(seat, cand));
-                    attachable.add(ct);
-                }
-            }
-            ft.put("attachable", attachable);
-            fiefList.add(ft);
-        }
-        out.put("fiefs", fiefList);
-    }
-
-    private static void buildBonds(KingdomSavedData data, FeudalSavedData feudal, UUID kingdomId, long day,
-            boolean canDecide, CompoundTag out) {
+    private static void buildBonds(ServerLevel level, KingdomSavedData data, FeudalSavedData feudal, UUID kingdomId,
+            long day, boolean canDecide, FeudalConfig.Settings cfg, CompoundTag out) {
         VassalContract contract = VassalService.activeContract(data, feudal, kingdomId);
         if (contract != null) {
             CompoundTag suz = new CompoundTag();
@@ -222,8 +158,10 @@ public final class RoyalFeudalView {
             suz.putInt("tributePercent", contract.tributePercent());
             suz.putLong("startDay", contract.startDay());
             suz.putLong("accrued", feudal.tributeAccrued(kingdomId));
+            suz.putInt("loyalty", contract.loyalty());
+            suz.putBoolean("tributeWithheld", contract.tributeWithheld());
             boolean canInd = canDecide
-                    && data.activeWar(kingdomId) == null
+                    && data.activeWarBetween(kingdomId, contract.suzerainKingdomId()) == null
                     && data.truceUntil(kingdomId, contract.suzerainKingdomId()) <= day;
             suz.putBoolean("canDeclareIndependence", canInd);
             TributeShipment transit = feudal.activeTributeForVassal(kingdomId);
@@ -235,16 +173,23 @@ public final class RoyalFeudalView {
 
         ListTag vassals = new ListTag();
         for (VassalContract vc : feudal.vassalsOf(kingdomId)) {
-            if (VassalService.activeContract(data, feudal, vc.vassalKingdomId()) == null)
+            VassalContract valid = VassalService.activeContract(data, feudal, vc.vassalKingdomId());
+            if (valid == null)
                 continue;
+            VassalService.VassalLoyaltyBreakdown vbd = VassalService.loyaltyBreakdown(level, data, feudal, valid, cfg);
             CompoundTag vt = new CompoundTag();
-            vt.putUUID("id", vc.vassalKingdomId());
-            vt.putString("name", kingdomName(data, vc.vassalKingdomId()));
-            vt.putInt("tributePercent", vc.tributePercent());
-            vt.putLong("startDay", vc.startDay());
+            vt.putUUID("id", valid.vassalKingdomId());
+            vt.putString("name", kingdomName(data, valid.vassalKingdomId()));
+            vt.putInt("tributePercent", valid.tributePercent());
+            vt.putLong("startDay", valid.startDay());
+            vt.putInt("loyalty", valid.loyalty());
+            vt.putInt("loyaltyDelta", vbd.netDailyDelta());
+            vt.putBoolean("tributeWithheld", valid.tributeWithheld());
+            vt.putInt("rebellionPct", (int) Math.round(vbd.rebellionChance() * 100.0));
             vassals.add(vt);
         }
         out.put("vassals", vassals);
+        out.put("transferableVillages", cedableVillages(level, data, kingdomId));
 
         ListTag pacts = new ListTag();
         for (DefensivePact dp : feudal.activePactsOf(kingdomId, day)) {

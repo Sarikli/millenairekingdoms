@@ -56,10 +56,9 @@ public final class KingdomActions {
         ROAD_BUILD,
         ROAD_CANCEL,
         FEUDAL_TAX_RELIEF,
-        FEUDAL_FIEF_CREATE,
-        FEUDAL_FIEF_ATTACH,
-        FEUDAL_FIEF_DETACH,
-        FEUDAL_FIEF_REVOKE,
+        FEUDAL_VASSAL_CREATE,
+        FEUDAL_VASSAL_TRANSFER,
+        FEUDAL_VASSAL_TRIBUTE,
         FEUDAL_VASSAL_RELEASE,
         FEUDAL_INDEPENDENCE_WAR,
         FEUDAL_PACT_PROPOSE,
@@ -250,45 +249,39 @@ public final class KingdomActions {
                 yield ok("feudal_tax_relief", "Granted tax relief to %s (%s days).",
                         villageName(level, first), cfg.taxReliefDurationDays());
             }
-            case FEUDAL_FIEF_CREATE -> {
+            case FEUDAL_VASSAL_CREATE -> {
                 var ruled = PoliticsService.ruledKingdom(player);
                 var level = player.serverLevel();
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
-                var fief = com.millenairekingdoms.feudal.FiefService.createFief(
+                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 0L, 50L) : null;
+                var vassal = com.millenairekingdoms.feudal.VassalService.createVassalFromVillage(
                         level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
-                        ruled.id(), nonNull(first), r.text(), java.util.List.of(), cfg);
-                yield ok("feudal_fief_created", "Created regional fief %s.", fief.name());
+                        ruled.id(), nonNull(first), r.text(), pct, cfg);
+                yield ok("feudal_vassal_created", "Founded vassal kingdom %s.", vassal.name());
             }
-            case FEUDAL_FIEF_ATTACH -> {
+            case FEUDAL_VASSAL_TRANSFER -> {
                 var ruled = PoliticsService.ruledKingdom(player);
                 var level = player.serverLevel();
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
-                var fief = com.millenairekingdoms.feudal.FiefService.attachVillage(
+                UUID vassalId = nonNull(first);
+                UUID villageId = nonNull(second);
+                com.millenairekingdoms.feudal.VassalService.transferVillageToVassal(
                         level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
-                        ruled.id(), nonNull(first), nonNull(second), cfg);
-                yield ok("feudal_fief_attached", "Attached %s to %s.",
-                        villageName(level, second), fief.name());
+                        ruled.id(), vassalId, villageId, cfg);
+                yield ok("feudal_vassal_transferred", "Transferred %s to %s.",
+                        villageName(level, villageId), kingdomName(data, vassalId));
             }
-            case FEUDAL_FIEF_DETACH -> {
+            case FEUDAL_VASSAL_TRIBUTE -> {
                 var ruled = PoliticsService.ruledKingdom(player);
                 var level = player.serverLevel();
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
-                var fief = com.millenairekingdoms.feudal.FiefService.detachVillage(
+                UUID vassalId = nonNull(first);
+                int pct = (int) r.amount();
+                com.millenairekingdoms.feudal.VassalService.setTributeRate(
                         level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
-                        ruled.id(), nonNull(first), nonNull(second), cfg);
-                yield ok("feudal_fief_detached", "Detached %s from %s.",
-                        villageName(level, second), fief.name());
-            }
-            case FEUDAL_FIEF_REVOKE -> {
-                var ruled = PoliticsService.ruledKingdom(player);
-                var level = player.serverLevel();
-                var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-                var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
-                UUID fiefId = nonNull(first);
-                var existing = feudal.fief(fiefId);
-                String fName = existing == null ? fiefId.toString().substring(0, 8) : existing.name();
-                com.millenairekingdoms.feudal.FiefService.revokeFief(level, data, feudal, ruled.id(), fiefId, cfg);
-                yield ok("feudal_fief_revoked", "Revoked regional fief %s.", fName);
+                        ruled.id(), vassalId, pct, cfg);
+                yield ok("feudal_vassal_tribute_updated", "Set tribute rate for %s to %s%%.",
+                        kingdomName(data, vassalId), pct);
             }
             case FEUDAL_VASSAL_RELEASE -> {
                 var ruled = PoliticsService.ruledKingdom(player);
@@ -337,7 +330,7 @@ public final class KingdomActions {
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
                 UUID targetId = nonNull(first);
-                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 10L, 50L) : null;
+                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 0L, 50L) : null;
                 var outcome = com.millenairekingdoms.feudal.FeudalDiplomacyService.offerVassalage(
                         level, data, feudal, ruled.id(), targetId, pct, true, cfg);
                 yield outcome.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED
@@ -350,7 +343,7 @@ public final class KingdomActions {
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
                 UUID targetId = nonNull(first);
-                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 15L, 50L) : null;
+                Integer pct = r.amount() > 0L ? (int) Math.clamp(r.amount(), 0L, 50L) : null;
                 var outcome = com.millenairekingdoms.feudal.FeudalDiplomacyService.requestProtection(
                         level, data, feudal, ruled.id(), targetId, pct, true, cfg);
                 yield outcome.resolution() == com.millenairekingdoms.feudal.FeudalDiplomacyService.Resolution.EXECUTED
@@ -405,7 +398,7 @@ public final class KingdomActions {
                         ? nonNull(second)
                         : null;
                 int pct = kind == com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.FORCED_VASSALIZATION
-                        ? (int) Math.clamp(r.amount() > 0L ? r.amount() : cfg.vassalDefaultTributePercent(), 10L, 50L)
+                        ? (int) Math.clamp(r.amount() > 0L ? r.amount() : cfg.vassalDefaultTributePercent(), 0L, 50L)
                         : 0;
                 var proposal = new com.millenairekingdoms.feudal.FeudalSavedData.PeaceProposal(
                         war.id(), ruled.id(), kind, ben, repAmount, ceded, pct, Math.max(0L, data.day()));

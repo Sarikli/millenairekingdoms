@@ -3,19 +3,18 @@ package com.millenairekingdoms.feudal;
 import com.millenairekingdoms.capital.NaturalCapitals;
 import com.millenairekingdoms.economy.EconomyService;
 import com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim;
-import com.millenairekingdoms.feudal.FeudalSavedData.Fief;
 import com.millenairekingdoms.feudal.FeudalSavedData.VillageLoyaltyState;
 import com.millenairekingdoms.kingdom.KingdomSavedData;
 import com.millenairekingdoms.kingdom.KingdomSavedData.Kingdom;
+import com.millenairekingdoms.kingdom.KingdomSavedData.Ruler;
 import com.millenairekingdoms.kingdom.KingdomSavedData.SecessionSpec;
-import com.millenairekingdoms.kingdom.KingdomSavedData.War;
+import com.millenairekingdoms.localization.PublicText;
 import com.millenairekingdoms.politics.PoliticsService;
 import com.millenairekingdoms.roads.RoadConfig;
 import com.millenairekingdoms.roads.RoadSavedData;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,23 +29,25 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import org.millenaire.culture.ModCultures;
 import org.millenaire.culture.VillageType;
 import org.millenaire.village.Village;
 
 /**
  * Two-tier breakup mechanics:
- * Tier 1: instant zero-loyalty secession of a regional fief block or connected outer village cluster.
- * Tier 2: imperial realm shattering into 2 to 4 petty kingdoms under simultaneous bankruptcy, severe defeat,
- * and widespread low loyalty. Former suzerains retain 45-day historical crown claims over breakaway realms.
+ * Tier 1: chain village rebellion. When any non-capital member village reaches 0 loyalty, all non-capital member
+ * villages with loyalty below {@code villageChainRebellionThreshold} (default 25) rebel together, grouped by matching
+ * culture and proximity/road link.
+ * Tier 2: total imperial collapse. A 5+ village realm suffering bankruptcy or severe defeat alongside widespread low
+ * loyalty dissolves completely (INTERNAL_COLLAPSE): ruler loses the throne, vassals become independent, outer villages
+ * form petty kingdoms, and the former capital reverts to an independent unassigned village.
  */
 public final class SecessionService {
     private static final double CLUSTER_LINK_DISTANCE = 450.0;
     private static final int MAX_SHATTER_BREAKAWAYS = 3;
 
     public record SecessionOutcome(UUID parentKingdomId, List<Kingdom> createdKingdoms, boolean realmShattered) {}
-
-    private record PendingClaimMeta(String reason) {}
 
     private SecessionService() {}
 
@@ -78,19 +79,18 @@ public final class SecessionService {
             FeudalSavedData feudalData, long day, FeudalConfig.Settings cfg) {
         if (level == null || kingdomData == null || feudalData == null || cfg == null || !cfg.enabled())
             return List.of();
-        FiefService.reconcileFiefs(kingdomData, feudalData);
         pruneClaims(kingdomData, feudalData, day);
 
         List<SecessionOutcome> outcomes = new ArrayList<>();
         for (Kingdom kingdom : List.copyOf(kingdomData.kingdoms())) {
             if (kingdom.fallen() || !kingdom.active())
                 continue;
-            SecessionOutcome shattered = checkAndShatterRealm(level, kingdomData, feudalData, kingdom, day, cfg);
-            if (shattered != null) {
-                outcomes.add(shattered);
+            SecessionOutcome collapsed = checkAndCollapseEmpire(level, kingdomData, feudalData, kingdom, day, cfg);
+            if (collapsed != null) {
+                outcomes.add(collapsed);
                 continue;
             }
-            SecessionOutcome seceded = evaluateZeroLoyaltySecessions(
+            SecessionOutcome seceded = evaluateChainRebellion(
                     level, kingdomData, feudalData, kingdom, day, cfg);
             if (seceded != null)
                 outcomes.add(seceded);
@@ -98,12 +98,12 @@ public final class SecessionService {
         return List.copyOf(outcomes);
     }
 
-    private static SecessionOutcome checkAndShatterRealm(ServerLevel level, KingdomSavedData kingdomData,
+    private static SecessionOutcome checkAndCollapseEmpire(ServerLevel level, KingdomSavedData kingdomData,
             FeudalSavedData feudalData, Kingdom kingdom, long day, FeudalConfig.Settings cfg) {
         Set<UUID> allMembers = kingdomData.members(kingdom.id());
         if (allMembers.size() < cfg.shatterMinVillages())
             return null;
-        if (!LoyaltyService.isKingdomBankrupt(level, kingdomData, kingdom))
+        if (allMembers.stream().anyMatch(kingdomData::involves))
             return null;
 
         List<UUID> nonCapitals = new ArrayList<>();
@@ -124,89 +124,34 @@ public final class SecessionService {
         if (nonCapitals.isEmpty())
             return null;
 
-        War war = kingdomData.activeWar(kingdom.id());
-        boolean losingWar = war != null
-                && (kingdomData.capitalOpen(war)
-                        || (war.defenderKingdom().equals(kingdom.id()) && kingdomData.capitalHeld(war) >= 2));
-        if (!losingWar && recentDefeats < 2)
+        boolean bankrupt = LoyaltyService.isKingdomBankrupt(level, kingdomData, kingdom);
+        boolean losingWar = kingdomData.activeWars(kingdom.id()).stream().anyMatch(w
+                -> kingdomData.capitalOpen(w)
+                        || (w.defenderKingdom().equals(kingdom.id()) && kingdomData.capitalHeld(w) >= 2));
+        if (!bankrupt && !losingWar && recentDefeats < 2)
             return null;
 
         double avgLoyalty = (double) loyaltySum / nonCapitals.size();
         if (avgLoyalty > cfg.shatterLowLoyaltyAverage() || unrestCount * 2 < nonCapitals.size())
             return null;
 
+        nonCapitals.sort(UUID::compareTo);
+        int targetBlocs = Math.clamp(
+                nonCapitals.size() >= 6 ? 3 : (nonCapitals.size() >= 2 ? 2 : 1), 1, MAX_SHATTER_BREAKAWAYS);
+
         Village capitalVillage = PoliticsService.village(level, kingdom.capital());
         ResourceLocation capitalCulture = capitalVillage == null ? null : capitalVillage.getCultureId();
-
-        Set<UUID> heartland = new LinkedHashSet<>();
-        heartland.add(kingdom.capital());
-        List<UUID> outer = new ArrayList<>();
-        for (UUID v : nonCapitals) {
-            if (kingdomData.involves(v)) {
-                heartland.add(v);
-                continue;
-            }
-            boolean inFief = feudalData.fiefGoverningVillage(kingdom.id(), v) != null;
-            VillageLoyaltyState st = LoyaltyService.effectiveState(kingdomData, feudalData, kingdom.id(), v, cfg);
-            Village vv = PoliticsService.village(level, v);
-            boolean sameCulture = vv == null || capitalCulture == null || Objects.equals(vv.getCultureId(), capitalCulture);
-            double dist = horizontalDistance(level, kingdom.capital(), v);
-            if (!inFief && sameCulture && dist <= cfg.fullAuthorityDistance() && st.loyalty() >= cfg.unrestThreshold()) {
-                heartland.add(v);
-            } else {
-                outer.add(v);
-            }
-        }
-        if (outer.isEmpty())
-            return null;
-
-        outer.sort(UUID::compareTo);
-        Set<UUID> outerSet = new HashSet<>(outer);
-        int targetBlocs = Math.clamp(outer.size() >= 6 ? 3 : (outer.size() >= 2 ? 2 : 1), 1, MAX_SHATTER_BREAKAWAYS);
 
         List<UUID> seeds = new ArrayList<>();
         Map<UUID, LinkedHashSet<UUID>> blocs = new LinkedHashMap<>();
         Set<UUID> assigned = new HashSet<>();
-        Map<UUID, UUID> fixedCapital = new HashMap<>();
-
-        // 1. Existing fiefs in outer territory remain cohesive blocs anchored at their fief seats.
-        List<Fief> outerFiefs = new ArrayList<>();
-        for (Fief f : feudalData.fiefsForKingdom(kingdom.id())) {
-            if (outerSet.contains(f.seatVillageId()))
-                outerFiefs.add(f);
-        }
-        outerFiefs.sort(Comparator.comparingInt((Fief f) -> f.attachedVillages().size()).reversed()
-                .thenComparing(Comparator.comparingDouble(
-                        (Fief f) -> horizontalDistance(level, kingdom.capital(), f.seatVillageId())).reversed())
-                .thenComparing(Fief::id));
-        for (Fief f : outerFiefs) {
-            if (seeds.size() >= MAX_SHATTER_BREAKAWAYS)
-                break;
-            UUID seed = f.seatVillageId();
-            seeds.add(seed);
-            fixedCapital.put(seed, seed);
-            LinkedHashSet<UUID> bloc = new LinkedHashSet<>();
-            bloc.add(seed);
-            assigned.add(seed);
-            for (UUID av : f.attachedVillages()) {
-                if (outerSet.contains(av) && assigned.add(av))
-                    bloc.add(av);
-            }
-            blocs.put(seed, bloc);
-        }
-
-        // 2. Pick additional seeds favoring distinct foreign cultures, then maximin distance from existing seeds.
         Set<ResourceLocation> usedCultures = new HashSet<>();
-        for (UUID s : seeds) {
-            Village sv = PoliticsService.village(level, s);
-            if (sv != null && sv.getCultureId() != null)
-                usedCultures.add(sv.getCultureId());
-        }
+
         while (seeds.size() < targetBlocs) {
             UUID bestForeign = null;
             int bestForeignLevel = -1;
             double bestForeignDist = -1.0;
-            for (UUID v : outer) {
+            for (UUID v : nonCapitals) {
                 if (assigned.contains(v))
                     continue;
                 Village vv = PoliticsService.village(level, v);
@@ -226,7 +171,7 @@ public final class SecessionService {
             UUID chosen = bestForeign;
             if (chosen == null) {
                 double bestMinDist = -1.0;
-                for (UUID v : outer) {
+                for (UUID v : nonCapitals) {
                     if (assigned.contains(v))
                         continue;
                     double minDist = horizontalDistance(level, kingdom.capital(), v);
@@ -251,8 +196,7 @@ public final class SecessionService {
                 usedCultures.add(cv.getCultureId());
         }
 
-        // 3. Assign every remaining outer village to the nearest seed, favoring matching culture.
-        for (UUID v : outer) {
+        for (UUID v : nonCapitals) {
             if (assigned.contains(v))
                 continue;
             Village vv = PoliticsService.village(level, v);
@@ -273,70 +217,85 @@ public final class SecessionService {
 
         Set<String> reservedNames = existingLowerNames(kingdomData);
         List<SecessionSpec> specs = new ArrayList<>();
-        List<PendingClaimMeta> metas = new ArrayList<>();
         for (var entry : blocs.entrySet()) {
             Set<UUID> members = entry.getValue();
             if (members.isEmpty())
                 continue;
-            UUID cap = fixedCapital.getOrDefault(entry.getKey(), strongestVillage(level, members));
+            UUID cap = strongestVillage(level, members);
             String name = uniqueBreakawayName(level, kingdomData, reservedNames, cap);
             specs.add(new SecessionSpec(name, cap, members));
-            metas.add(new PendingClaimMeta("REALM_SHATTERING"));
         }
         if (specs.isEmpty())
             return null;
 
-        List<Kingdom> created = commitBreakaways(level, kingdomData, feudalData, kingdom, specs, metas, day, cfg, true);
+        Ruler formerRuler = kingdomData.ruler(kingdom.id());
+        List<Kingdom> created = kingdomData.dissolveCollapsedEmpire(kingdom.id(), specs);
+        feudalData.removeVillageState(kingdom.capital());
+        for (int i = 0; i < created.size(); i++) {
+            Kingdom realm = created.get(i);
+            SecessionSpec spec = specs.get(i);
+            for (UUID v : spec.members()) {
+                if (v.equals(realm.capital())) {
+                    feudalData.removeVillageState(v);
+                } else {
+                    feudalData.putVillageState(new VillageLoyaltyState(
+                            v, realm.id(), cfg.defaultLoyalty(), 0, -1L, -1L));
+                }
+            }
+        }
+        VassalService.reconcileVassals(level, kingdomData, feudalData, day, cfg);
+        FeudalDiplomacyService.reconcileDiplomacy(kingdomData, feudalData, day);
+        pruneClaims(kingdomData, feudalData, day);
+
+        if (formerRuler != null) {
+            ServerPlayer player = level.getServer().getPlayerList().getPlayer(formerRuler.player());
+            if (player != null) {
+                PublicText.send(player, Component.translatableWithFallback(
+                                "millenairekingdoms.feudal.empire_collapsed",
+                                "[Kingdoms] %s has collapsed completely! Your throne is lost, %s successor realms emerged, and the former capital is now independent.",
+                                kingdom.name(), created.size())
+                        .withStyle(ChatFormatting.DARK_RED));
+            }
+        }
         return new SecessionOutcome(kingdom.id(), created, true);
     }
 
-    private static SecessionOutcome evaluateZeroLoyaltySecessions(ServerLevel level, KingdomSavedData kingdomData,
+    private static SecessionOutcome evaluateChainRebellion(ServerLevel level, KingdomSavedData kingdomData,
             FeudalSavedData feudalData, Kingdom kingdom, long day, FeudalConfig.Settings cfg) {
-        Set<String> reservedNames = existingLowerNames(kingdomData);
-        List<SecessionSpec> specs = new ArrayList<>();
-        List<PendingClaimMeta> metas = new ArrayList<>();
-        Set<UUID> claimedVillages = new HashSet<>();
-
-        // A. Regional fief block secessions when the fief seat hits 0 loyalty.
-        List<Fief> fiefs = new ArrayList<>(feudalData.fiefsForKingdom(kingdom.id()));
-        fiefs.sort(Comparator.comparing(Fief::id));
-        for (Fief f : fiefs) {
-            VillageLoyaltyState seatState = LoyaltyService.effectiveState(
-                    kingdomData, feudalData, kingdom.id(), f.seatVillageId(), cfg);
-            if (seatState.loyalty() > 0)
-                continue;
-            LinkedHashSet<UUID> bloc = new LinkedHashSet<>();
-            if (kingdom.id().equals(kingdomData.owner(f.seatVillageId()))
-                    && !f.seatVillageId().equals(kingdom.capital())) {
-                bloc.add(f.seatVillageId());
-            }
-            for (UUID av : f.attachedVillages()) {
-                if (kingdom.id().equals(kingdomData.owner(av)) && !av.equals(kingdom.capital()))
-                    bloc.add(av);
-            }
-            if (bloc.isEmpty() || bloc.stream().anyMatch(kingdomData::involves))
-                continue;
-            String name = uniqueBreakawayName(level, kingdomData, reservedNames, f.seatVillageId());
-            specs.add(new SecessionSpec(name, f.seatVillageId(), bloc));
-            metas.add(new PendingClaimMeta("FIEF_SECESSION"));
-            claimedVillages.addAll(bloc);
-        }
-
-        // B. Non-fief zero-loyalty villages grouped into connected outer clusters (450m or road-linked).
-        List<UUID> rebels = new ArrayList<>();
+        boolean triggered = false;
+        List<UUID> eligibleNonCapitals = new ArrayList<>();
         for (UUID v : kingdomData.members(kingdom.id())) {
-            if (v.equals(kingdom.capital()) || claimedVillages.contains(v) || kingdomData.involves(v))
+            if (v.equals(kingdom.capital()) || kingdomData.involves(v))
                 continue;
             VillageLoyaltyState st = LoyaltyService.effectiveState(kingdomData, feudalData, kingdom.id(), v, cfg);
+            eligibleNonCapitals.add(v);
             if (st.loyalty() <= 0)
+                triggered = true;
+        }
+        if (!triggered)
+            return null;
+
+        int chainThreshold = cfg.villageChainRebellionThreshold();
+        List<UUID> rebels = new ArrayList<>();
+        for (UUID v : eligibleNonCapitals) {
+            VillageLoyaltyState st = LoyaltyService.effectiveState(kingdomData, feudalData, kingdom.id(), v, cfg);
+            if (st.loyalty() < chainThreshold)
                 rebels.add(v);
         }
+        if (rebels.isEmpty())
+            return null;
+
         rebels.sort(UUID::compareTo);
+        Set<String> reservedNames = existingLowerNames(kingdomData);
+        List<SecessionSpec> specs = new ArrayList<>();
         Set<UUID> visited = new HashSet<>();
         RoadSavedData roads = RoadConfig.current().enabled() ? RoadSavedData.get(level) : null;
+
         for (UUID start : rebels) {
             if (!visited.add(start))
                 continue;
+            Village startV = PoliticsService.village(level, start);
+            ResourceLocation startCulture = startV == null ? null : startV.getCultureId();
             LinkedHashSet<UUID> cluster = new LinkedHashSet<>();
             Queue<UUID> queue = new ArrayDeque<>();
             queue.add(start);
@@ -345,6 +304,10 @@ public final class SecessionService {
                 UUID cur = queue.poll();
                 for (UUID other : rebels) {
                     if (visited.contains(other))
+                        continue;
+                    Village otherV = PoliticsService.village(level, other);
+                    ResourceLocation otherCulture = otherV == null ? null : otherV.getCultureId();
+                    if (!Objects.equals(startCulture, otherCulture))
                         continue;
                     boolean close = horizontalDistance(level, cur, other) <= CLUSTER_LINK_DISTANCE;
                     boolean linked = roads != null
@@ -359,52 +322,35 @@ public final class SecessionService {
             UUID cap = strongestVillage(level, cluster);
             String name = uniqueBreakawayName(level, kingdomData, reservedNames, cap);
             specs.add(new SecessionSpec(name, cap, cluster));
-            metas.add(new PendingClaimMeta("REGIONAL_SECESSION"));
         }
 
         if (specs.isEmpty())
             return null;
-        List<Kingdom> created = commitBreakaways(
-                level, kingdomData, feudalData, kingdom, specs, metas, day, cfg, false);
-        return new SecessionOutcome(kingdom.id(), created, false);
-    }
 
-    private static List<Kingdom> commitBreakaways(ServerLevel level, KingdomSavedData kingdomData,
-            FeudalSavedData feudalData, Kingdom parent, List<SecessionSpec> specs, List<PendingClaimMeta> metas,
-            long day, FeudalConfig.Settings cfg, boolean shattered) {
-        List<Kingdom> created = kingdomData.secede(parent.id(), specs);
-        FiefService.reconcileFiefs(kingdomData, feudalData);
-
+        List<Kingdom> created = kingdomData.secede(kingdom.id(), specs);
         long claimExpires = day + Math.max(1, cfg.crownClaimDurationDays());
         for (int i = 0; i < created.size(); i++) {
             Kingdom realm = created.get(i);
             SecessionSpec spec = specs.get(i);
-            PendingClaimMeta meta = metas.get(i);
             for (UUID v : spec.members()) {
                 if (v.equals(realm.capital())) {
                     feudalData.removeVillageState(v);
                 } else {
                     feudalData.putVillageState(new VillageLoyaltyState(
-                            v, realm.id(), cfg.defaultLoyalty(), 0, -1L, -1L, null));
+                            v, realm.id(), cfg.defaultLoyalty(), 0, -1L, -1L));
                 }
             }
             feudalData.putClaim(new CrownClaim(
-                    parent.id(), realm.id(), realm.capital(), day, claimExpires, meta.reason()));
+                    kingdom.id(), realm.id(), realm.capital(), day, claimExpires, "REGIONAL_SECESSION"));
         }
 
-        if (shattered) {
-            PoliticsService.notifyRuler(level, parent.id(),
-                    Component.translatableWithFallback("millenairekingdoms.feudal.realm_shattered",
-                            "[Kingdoms] Your realm has shattered! %s breakaway kingdoms emerged; crown claims last until day %s.",
-                            created.size(), claimExpires).withStyle(ChatFormatting.DARK_RED));
-        } else {
-            String names = String.join(", ", created.stream().map(Kingdom::name).toList());
-            PoliticsService.notifyRuler(level, parent.id(),
-                    Component.translatableWithFallback("millenairekingdoms.feudal.secession",
-                            "[Kingdoms] Secession! %s broke away from your kingdom; crown claims last until day %s.",
-                            names, claimExpires).withStyle(ChatFormatting.RED));
-        }
-        return created;
+        String names = String.join(", ", created.stream().map(Kingdom::name).toList());
+        PoliticsService.notifyRuler(level, kingdom.id(),
+                Component.translatableWithFallback("millenairekingdoms.feudal.secession",
+                                "[Kingdoms] Secession! %s broke away from your kingdom; crown claims last until day %s.",
+                                names, claimExpires)
+                        .withStyle(ChatFormatting.RED));
+        return new SecessionOutcome(kingdom.id(), created, false);
     }
 
     private static UUID strongestVillage(ServerLevel level, Set<UUID> villages) {

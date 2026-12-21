@@ -39,8 +39,6 @@ public final class KingdomDay {
                     EconomyService.deliverAll(level, data);
                 if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
                     var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-                    if (!feudal.localOwed().isEmpty())
-                        com.millenairekingdoms.feudal.FiefService.deliverAll(level, feudal);
                     if (!feudal.crownOwed().isEmpty())
                         com.millenairekingdoms.feudal.VassalService.deliverAllCrownOwed(level, data, feudal);
                 }
@@ -74,15 +72,9 @@ public final class KingdomDay {
         if (!EconomyService.runDay(level, data, day))
             return false;
         try {
-            com.millenairekingdoms.feudal.FiefService.runDay(level, data, day);
+            com.millenairekingdoms.feudal.VassalService.runDay(level, data, day, random);
         } catch (RuntimeException e) {
-            LOGGER.error("[Kingdoms] Daily regional fief tax delivery of day {} failed; pending balances stay owed.",
-                    day, e);
-        }
-        try {
-            com.millenairekingdoms.feudal.VassalService.runDay(level, data, day);
-        } catch (RuntimeException e) {
-            LOGGER.error("[Kingdoms] Daily vassal tribute processing of day {} failed; pending balances stay owed.",
+            LOGGER.error("[Kingdoms] Daily vassal processing of day {} failed; pending balances stay owed.",
                     day, e);
         }
         try {

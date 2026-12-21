@@ -26,7 +26,7 @@ public final class FeudalSavedData extends SavedData {
     public static final int FORMAT = 1;
 
     public record VillageLoyaltyState(UUID villageId, UUID ownerKingdomId, int loyalty, int integrationDays,
-            long taxReliefUntilDay, long lastRaidLossDay, UUID governingFiefId) {
+            long taxReliefUntilDay, long lastRaidLossDay) {
         public VillageLoyaltyState {
             Objects.requireNonNull(villageId, "villageId");
             Objects.requireNonNull(ownerKingdomId, "ownerKingdomId");
@@ -44,30 +44,13 @@ public final class FeudalSavedData extends SavedData {
         }
     }
 
-    public record Fief(UUID id, UUID kingdomId, UUID seatVillageId, String name, Set<UUID> attachedVillages,
-            long createdDay) {
-        public Fief {
-            Objects.requireNonNull(id, "id");
-            Objects.requireNonNull(kingdomId, "kingdomId");
-            Objects.requireNonNull(seatVillageId, "seatVillageId");
-            name = name == null ? "" : name;
-            LinkedHashSet<UUID> clean = new LinkedHashSet<>();
-            if (attachedVillages != null) {
-                for (UUID v : attachedVillages) {
-                    if (v != null && !v.equals(seatVillageId))
-                        clean.add(v);
-                }
-            }
-            attachedVillages = Set.copyOf(clean);
-        }
-    }
-
     public record VassalContract(UUID vassalKingdomId, UUID suzerainKingdomId, int tributePercent, long startDay,
-            long lastTributeDay) {
+            long lastTributeDay, int loyalty, boolean tributeWithheld) {
         public VassalContract {
             Objects.requireNonNull(vassalKingdomId, "vassalKingdomId");
             Objects.requireNonNull(suzerainKingdomId, "suzerainKingdomId");
-            tributePercent = Math.clamp(tributePercent, 0, 100);
+            tributePercent = Math.clamp(tributePercent, 0, 50);
+            loyalty = Math.clamp(loyalty, 0, 100);
         }
     }
 
@@ -161,12 +144,9 @@ public final class FeudalSavedData extends SavedData {
     private record DirectedPair(UUID from, UUID to) {}
 
     private long lastProcessedDay = -1L;
-    private long lastFiefTaxDay = -1L;
     private long lastVassalDay = -1L;
     private long lastDiplomacyDay = -1L;
     private final Map<UUID, VillageLoyaltyState> villages = new LinkedHashMap<>();
-    private final Map<UUID, Fief> fiefs = new LinkedHashMap<>();
-    private final Map<UUID, Long> localOwed = new LinkedHashMap<>();
     private final Map<UUID, VassalContract> vassals = new LinkedHashMap<>();
     private final Map<UUID, Long> tributeAccrued = new LinkedHashMap<>();
     private final Map<UUID, Long> crownOwed = new LinkedHashMap<>();
@@ -193,17 +173,6 @@ public final class FeudalSavedData extends SavedData {
     public void setLastProcessedDay(long day) {
         if (this.lastProcessedDay != day) {
             this.lastProcessedDay = day;
-            setDirty();
-        }
-    }
-
-    public long lastFiefTaxDay() {
-        return lastFiefTaxDay;
-    }
-
-    public void setLastFiefTaxDay(long day) {
-        if (this.lastFiefTaxDay != day) {
-            this.lastFiefTaxDay = day;
             setDirty();
         }
     }
@@ -350,35 +319,6 @@ public final class FeudalSavedData extends SavedData {
         return Set.copyOf(independenceWars);
     }
 
-    public long localOwed(UUID villageId) {
-        return villageId == null ? 0L : localOwed.getOrDefault(villageId, 0L);
-    }
-
-    public Map<UUID, Long> localOwed() {
-        return Map.copyOf(localOwed);
-    }
-
-    public void addLocalOwed(UUID villageId, long amount) {
-        if (villageId == null || amount <= 0L)
-            return;
-        localOwed.merge(villageId, amount, Math::addExact);
-        setDirty();
-    }
-
-    public void consumeLocalOwed(UUID villageId, long delivered) {
-        if (villageId == null || delivered <= 0L)
-            return;
-        long current = localOwed.getOrDefault(villageId, 0L);
-        if (current <= 0L)
-            return;
-        long remaining = current - delivered;
-        if (remaining <= 0L)
-            localOwed.remove(villageId);
-        else
-            localOwed.put(villageId, remaining);
-        setDirty();
-    }
-
     public VillageLoyaltyState villageState(UUID villageId) {
         return villageId == null ? null : villages.get(villageId);
     }
@@ -400,61 +340,6 @@ public final class FeudalSavedData extends SavedData {
 
     public List<VillageLoyaltyState> allVillageStates() {
         return List.copyOf(villages.values());
-    }
-
-    public Fief fief(UUID fiefId) {
-        return fiefId == null ? null : fiefs.get(fiefId);
-    }
-
-    public List<Fief> fiefsForKingdom(UUID kingdomId) {
-        if (kingdomId == null)
-            return List.of();
-        List<Fief> out = new ArrayList<>();
-        for (Fief f : fiefs.values()) {
-            if (kingdomId.equals(f.kingdomId()))
-                out.add(f);
-        }
-        return List.copyOf(out);
-    }
-
-    /** Returns the Fief governing {@code villageId} within {@code kingdomId} (as seat or attached member), or null. */
-    public Fief fiefGoverningVillage(UUID kingdomId, UUID villageId) {
-        if (kingdomId == null || villageId == null)
-            return null;
-        VillageLoyaltyState state = villages.get(villageId);
-        if (state != null && state.governingFiefId() != null && kingdomId.equals(state.ownerKingdomId())) {
-            Fief linked = fiefs.get(state.governingFiefId());
-            if (linked != null && kingdomId.equals(linked.kingdomId())
-                    && (villageId.equals(linked.seatVillageId()) || linked.attachedVillages().contains(villageId))) {
-                return linked;
-            }
-        }
-        for (Fief f : fiefs.values()) {
-            if (kingdomId.equals(f.kingdomId())
-                    && (villageId.equals(f.seatVillageId()) || f.attachedVillages().contains(villageId))) {
-                return f;
-            }
-        }
-        return null;
-    }
-
-    public void putFief(Fief fief) {
-        Objects.requireNonNull(fief, "fief");
-        fiefs.put(fief.id(), fief);
-        setDirty();
-    }
-
-    public Fief removeFief(UUID fiefId) {
-        if (fiefId == null)
-            return null;
-        Fief removed = fiefs.remove(fiefId);
-        if (removed != null)
-            setDirty();
-        return removed;
-    }
-
-    public List<Fief> allFiefs() {
-        return List.copyOf(fiefs.values());
     }
 
     public VassalContract vassalContract(UUID vassalKingdomId) {
@@ -723,7 +608,6 @@ public final class FeudalSavedData extends SavedData {
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
         tag.putInt("format", FORMAT);
         tag.putLong("lastProcessedDay", lastProcessedDay);
-        tag.putLong("lastFiefTaxDay", lastFiefTaxDay);
 
         ListTag vList = new ListTag();
         for (VillageLoyaltyState vs : villages.values()) {
@@ -734,30 +618,9 @@ public final class FeudalSavedData extends SavedData {
             vt.putInt("integrationDays", vs.integrationDays());
             vt.putLong("taxReliefUntilDay", vs.taxReliefUntilDay());
             vt.putLong("lastRaidLossDay", vs.lastRaidLossDay());
-            if (vs.governingFiefId() != null)
-                vt.putUUID("governingFiefId", vs.governingFiefId());
             vList.add(vt);
         }
         tag.put("villages", vList);
-
-        ListTag fList = new ListTag();
-        for (Fief f : fiefs.values()) {
-            CompoundTag ft = new CompoundTag();
-            ft.putUUID("id", f.id());
-            ft.putUUID("kingdomId", f.kingdomId());
-            ft.putUUID("seatVillageId", f.seatVillageId());
-            ft.putString("name", f.name());
-            ft.putLong("createdDay", f.createdDay());
-            ListTag attached = new ListTag();
-            for (UUID av : f.attachedVillages()) {
-                CompoundTag at = new CompoundTag();
-                at.putUUID("id", av);
-                attached.add(at);
-            }
-            ft.put("attached", attached);
-            fList.add(ft);
-        }
-        tag.put("fiefs", fList);
 
         ListTag vasList = new ListTag();
         for (VassalContract vc : vassals.values()) {
@@ -767,6 +630,8 @@ public final class FeudalSavedData extends SavedData {
             ct.putInt("tributePercent", vc.tributePercent());
             ct.putLong("startDay", vc.startDay());
             ct.putLong("lastTributeDay", vc.lastTributeDay());
+            ct.putInt("loyalty", vc.loyalty());
+            ct.putBoolean("tributeWithheld", vc.tributeWithheld());
             vasList.add(ct);
         }
         tag.put("vassals", vasList);
@@ -794,17 +659,6 @@ public final class FeudalSavedData extends SavedData {
             pactList.add(pt);
         }
         tag.put("pacts", pactList);
-
-        ListTag owedList = new ListTag();
-        for (var entry : localOwed.entrySet()) {
-            if (entry.getValue() <= 0L)
-                continue;
-            CompoundTag ot = new CompoundTag();
-            ot.putUUID("villageId", entry.getKey());
-            ot.putLong("deniers", entry.getValue());
-            owedList.add(ot);
-        }
-        tag.put("localOwed", owedList);
 
         tag.putLong("lastVassalDay", lastVassalDay);
 
@@ -909,58 +763,39 @@ public final class FeudalSavedData extends SavedData {
         if (format > FORMAT)
             throw new IllegalStateException("Unsupported feudal save format version: " + format);
         data.lastProcessedDay = tag.contains("lastProcessedDay", Tag.TAG_LONG) ? tag.getLong("lastProcessedDay") : -1L;
-        data.lastFiefTaxDay = tag.contains("lastFiefTaxDay", Tag.TAG_LONG) ? tag.getLong("lastFiefTaxDay") : -1L;
 
         ListTag vList = tag.getList("villages", Tag.TAG_COMPOUND);
         for (int i = 0; i < vList.size(); i++) {
             CompoundTag vt = vList.getCompound(i);
             if (!vt.hasUUID("villageId") || !vt.hasUUID("ownerKingdomId"))
                 continue;
-            UUID fiefId = vt.hasUUID("governingFiefId") ? vt.getUUID("governingFiefId") : null;
             VillageLoyaltyState vs = new VillageLoyaltyState(
                     vt.getUUID("villageId"),
                     vt.getUUID("ownerKingdomId"),
                     vt.getInt("loyalty"),
                     vt.getInt("integrationDays"),
                     vt.contains("taxReliefUntilDay", Tag.TAG_LONG) ? vt.getLong("taxReliefUntilDay") : -1L,
-                    vt.contains("lastRaidLossDay", Tag.TAG_LONG) ? vt.getLong("lastRaidLossDay") : -1L,
-                    fiefId);
+                    vt.contains("lastRaidLossDay", Tag.TAG_LONG) ? vt.getLong("lastRaidLossDay") : -1L);
             data.villages.put(vs.villageId(), vs);
         }
 
-        ListTag fList = tag.getList("fiefs", Tag.TAG_COMPOUND);
-        for (int i = 0; i < fList.size(); i++) {
-            CompoundTag ft = fList.getCompound(i);
-            if (!ft.hasUUID("id") || !ft.hasUUID("kingdomId") || !ft.hasUUID("seatVillageId"))
-                continue;
-            ListTag attTag = ft.getList("attached", Tag.TAG_COMPOUND);
-            LinkedHashSet<UUID> attached = new LinkedHashSet<>();
-            for (int j = 0; j < attTag.size(); j++) {
-                CompoundTag at = attTag.getCompound(j);
-                if (at.hasUUID("id"))
-                    attached.add(at.getUUID("id"));
-            }
-            Fief f = new Fief(
-                    ft.getUUID("id"),
-                    ft.getUUID("kingdomId"),
-                    ft.getUUID("seatVillageId"),
-                    ft.getString("name"),
-                    attached,
-                    ft.getLong("createdDay"));
-            data.fiefs.put(f.id(), f);
-        }
-
+        // Legacy "fiefs", "localOwed", "lastFiefTaxDay", and "governingFiefId" tags are intentionally ignored.
         ListTag vasList = tag.getList("vassals", Tag.TAG_COMPOUND);
         for (int i = 0; i < vasList.size(); i++) {
             CompoundTag ct = vasList.getCompound(i);
             if (!ct.hasUUID("vassalKingdomId") || !ct.hasUUID("suzerainKingdomId"))
                 continue;
+            int loyalty = ct.contains("loyalty", Tag.TAG_INT)
+                    ? ct.getInt("loyalty")
+                    : FeudalConfig.Settings.DEFAULT.vassalDefaultLoyalty();
             VassalContract vc = new VassalContract(
                     ct.getUUID("vassalKingdomId"),
                     ct.getUUID("suzerainKingdomId"),
-                    ct.getInt("tributePercent"),
+                    Math.clamp(ct.getInt("tributePercent"), 0, 50),
                     ct.getLong("startDay"),
-                    ct.contains("lastTributeDay", Tag.TAG_LONG) ? ct.getLong("lastTributeDay") : -1L);
+                    ct.contains("lastTributeDay", Tag.TAG_LONG) ? ct.getLong("lastTributeDay") : -1L,
+                    loyalty,
+                    ct.getBoolean("tributeWithheld"));
             data.vassals.put(vc.vassalKingdomId(), vc);
         }
 
@@ -987,16 +822,6 @@ public final class FeudalSavedData extends SavedData {
             Pair pair = Pair.of(pt.getUUID("low"), pt.getUUID("high"));
             DefensivePact dp = new DefensivePact(pair, pt.getLong("createdDay"), pt.getLong("expiresDay"));
             data.pacts.put(pair, dp);
-        }
-
-        ListTag owedList = tag.getList("localOwed", Tag.TAG_COMPOUND);
-        for (int i = 0; i < owedList.size(); i++) {
-            CompoundTag ot = owedList.getCompound(i);
-            if (!ot.hasUUID("villageId"))
-                continue;
-            long deniers = ot.getLong("deniers");
-            if (deniers > 0L)
-                data.localOwed.put(ot.getUUID("villageId"), deniers);
         }
 
         data.lastVassalDay = tag.contains("lastVassalDay", Tag.TAG_LONG) ? tag.getLong("lastVassalDay") : -1L;

@@ -58,22 +58,18 @@ public final class KingdomsCommands {
                                 throw new IllegalArgumentException("Unknown kingdom.");
                             var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                             long day = Math.max(0L, data.day());
-                            var fiefs = feudal.fiefsForKingdom(kId);
                             var vassals = feudal.vassalsOf(kId);
                             var pacts = feudal.activePactsOf(kId, day);
                             var claims = feudal.activeClaimsOf(kId, day);
                             var proposals = feudal.activeProposalsForRecipient(kId, day);
                             reply(c, Component.translatable("millenairekingdoms.commands.feudal.op_header",
-                                    k.name(), day, fiefs.size(), vassals.size(), pacts.size(),
+                                    k.name(), day, 0, vassals.size(), pacts.size(),
                                     claims.size(), proposals.size()));
-                            for (var f : fiefs) {
-                                reply(c, "  fief " + f.name() + " | seat=" + f.seatVillageId()
-                                        + " | attached=" + f.attachedVillages().size()
-                                        + " | localOwed=" + feudal.localOwed(f.seatVillageId()));
-                            }
                             for (var vc : vassals) {
                                 reply(c, "  vassal " + vc.vassalKingdomId()
-                                        + " | tribute=" + vc.tributePercent() + "%");
+                                        + " | tribute=" + vc.tributePercent() + "%"
+                                        + " | loyalty=" + vc.loyalty()
+                                        + " | withheld=" + vc.tributeWithheld());
                             }
                             for (var dp : pacts) {
                                 UUID ally = dp.kingdoms().low().equals(kId)
@@ -235,9 +231,13 @@ public final class KingdomsCommands {
         return k.id() + " | " + k.name() + " | active=" + k.active() + " | capital=" + k.capital()
                 + " | villages=" + data.members(k.id()).size()
                 + " | ruler=" + (ruler == null ? "none" : ruler.player() + " (" + ruler.lastKnownName() + ")")
-                + (k.fallen() ? " | FALLEN in war " + k.fallenInWar() + " (former capital and villages now belong to "
-                                        + data.war(k.fallenInWar()).attackerKingdom() + ")"
-                              : "");
+                + (k.fallen()
+                        ? (KingdomSavedData.INTERNAL_COLLAPSE.equals(k.fallenInWar())
+                                ? " | COLLAPSED (dissolved internally)"
+                                : " | FALLEN in war " + k.fallenInWar()
+                                        + " (former capital and villages now belong to "
+                                        + data.war(k.fallenInWar()).attackerKingdom() + ")")
+                        : "");
     }
     private static KingdomSavedData data(CommandContext<CommandSourceStack> c) {
         ConquestService.reconcile(c.getSource().getLevel());

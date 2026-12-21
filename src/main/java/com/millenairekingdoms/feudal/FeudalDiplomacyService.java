@@ -75,11 +75,29 @@ public final class FeudalDiplomacyService {
         long total = Math.max(0L, Military.defence(level, data, targetId));
         if (feudalData == null || data == null || targetId == null)
             return total;
+        FeudalConfig.Settings cfg = FeudalConfig.current();
+        java.util.Set<UUID> counted = new java.util.HashSet<>();
+        counted.add(targetId);
         for (DefensivePact pact : feudalData.activePactsOf(targetId, currentDay)) {
             UUID allyId = pactPartner(pact, targetId);
             Kingdom ally = data.kingdom(allyId);
-            if (ally != null && ally.active() && !ally.fallen() && data.activeWar(allyId) == null) {
+            if (ally != null && ally.active() && !ally.fallen() && counted.add(allyId)) {
                 total += Math.max(0L, Military.defence(level, data, allyId));
+            }
+        }
+        VassalContract tc = VassalService.activeContract(data, feudalData, targetId);
+        if (tc != null && cfg.vassalAutoDefense()) {
+            UUID suzId = tc.suzerainKingdomId();
+            Kingdom suz = data.kingdom(suzId);
+            if (suz != null && suz.active() && !suz.fallen() && counted.add(suzId)) {
+                total += Math.max(0L, Military.defence(level, data, suzId));
+            }
+        }
+        for (VassalContract vc : feudalData.vassalsOf(targetId)) {
+            VassalContract valid = VassalService.activeContract(data, feudalData, vc.vassalKingdomId());
+            if (valid != null && valid.loyalty() >= cfg.vassalDisobedienceThreshold()
+                    && counted.add(valid.vassalKingdomId())) {
+                total += Math.max(0L, Military.defence(level, data, valid.vassalKingdomId()));
             }
         }
         return total;
@@ -165,78 +183,43 @@ public final class FeudalDiplomacyService {
         }
     }
 
-    public static War resolveDefensivePactResponse(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
+    /** Brings all active Defensive Pact allies of {@code defenderId} into concurrent wars against {@code attackerId}. */
+    public static void joinDefensivePactAllies(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
             UUID attackerId, UUID defenderId, long gameTime, FeudalConfig.Settings cfg) {
+        if (feudalData == null || data == null)
+            return;
         FeudalConfig.Settings settings = cfg == null ? FeudalConfig.current() : cfg;
         long day = Math.max(0L, data.day());
-        Kingdom attacker = validateLivingKingdom(data, attackerId);
-        Kingdom defender = validateLivingKingdom(data, defenderId);
-
-        long defenderDefence = Math.max(0L, Military.defence(level, data, defenderId));
-        UUID vanguardId = strongestPactVanguard(level, data, feudalData, attackerId, defenderId, day, defenderDefence);
-        if (vanguardId != null) {
-            Kingdom vanguard = data.kingdom(vanguardId);
-            War war = data.declareWar(attackerId, vanguardId, gameTime);
-            Component alert = Component.translatableWithFallback("millenairekingdoms.feudal.pact_vanguard_triggered",
-                            "[Kingdoms] %s stepped forward as vanguard ally to defend %s against %s!",
-                            vanguard.name(), defender.name(), attacker.name())
-                    .withStyle(ChatFormatting.RED);
-            PoliticsService.notifyRuler(level, attackerId, alert);
-            PoliticsService.notifyRuler(level, defenderId, alert);
-            PoliticsService.notifyRuler(level, vanguardId, alert);
-            return war;
-        }
-
-        long truceUntil = data.truceUntil(attackerId, defenderId);
-        KingdomException.check(truceUntil <= day, "millenairekingdoms.war.truce",
-                "%s and %s are bound by a truce until day %s.", attacker.name(), defender.name(), truceUntil);
-        War war = data.declareWar(attackerId, defenderId, gameTime);
-
-        for (DefensivePact pact : feudalData.activePactsOf(defenderId, day)) {
+        Kingdom attacker = data.kingdom(attackerId);
+        Kingdom defender = data.kingdom(defenderId);
+        if (attacker == null || defender == null)
+            return;
+        List<DefensivePact> pacts = new ArrayList<>(feudalData.activePactsOf(defenderId, day));
+        pacts.sort(Comparator.comparing(p -> pactPartner(p, defenderId)));
+        for (DefensivePact pact : pacts) {
             UUID allyId = pactPartner(pact, defenderId);
             if (allyId.equals(attackerId) || hasActivePact(feudalData, attackerId, allyId, day))
                 continue;
             Kingdom ally = data.kingdom(allyId);
             if (ally == null || ally.fallen() || !ally.active())
                 continue;
+            VassalContract allyContract = VassalService.activeContract(data, feudalData, allyId);
+            if (allyContract != null && attackerId.equals(allyContract.suzerainKingdomId()))
+                continue;
             adjustCapitalRelation(level, data, allyId, attackerId, PACT_VIOLATION_RELATION_PENALTY);
             feudalData.putClaim(new CrownClaim(allyId, attackerId, attacker.capital(), day,
                     day + Math.max(1, settings.crownClaimDurationDays()), "DEFENSIVE_PACT_ALLY"));
-            Component alert = Component.translatableWithFallback("millenairekingdoms.feudal.pact_ally_condemned",
-                            "[Kingdoms] %s condemned %s for attacking %s and pledged wartime aid (%s%%).",
-                            ally.name(), attacker.name(), defender.name(), ALLY_SUBSIDY_PERCENT)
-                    .withStyle(ChatFormatting.GOLD);
-            PoliticsService.notifyRuler(level, defenderId, alert);
-            PoliticsService.notifyRuler(level, allyId, alert);
-        }
-        return war;
-    }
-
-    public static UUID strongestPactVanguard(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
-            UUID attackerId, UUID defenderId, long day, long defenderDefence) {
-        if (feudalData == null || data == null)
-            return null;
-        UUID bestId = null;
-        long bestDefence = defenderDefence;
-        for (DefensivePact pact : feudalData.activePactsOf(defenderId, day)) {
-            UUID allyId = pactPartner(pact, defenderId);
-            if (allyId.equals(attackerId) || hasActivePact(feudalData, attackerId, allyId, day))
-                continue;
-            Kingdom ally = data.kingdom(allyId);
-            if (ally == null || !ally.active() || ally.fallen())
-                continue;
-            if (data.activeWar(allyId) != null || data.activeConquests(allyId) > 0)
-                continue;
-            if (data.truceUntil(attackerId, allyId) > day)
-                continue;
-            long allyDef = Military.defence(level, data, allyId);
-            if (allyDef > bestDefence || (allyDef == bestDefence && bestId != null && allyId.compareTo(bestId) < 0
-                    && allyDef > defenderDefence)) {
-                bestId = allyId;
-                bestDefence = allyDef;
+            if (data.activeWarBetween(allyId, attackerId) == null) {
+                data.declareWar(allyId, attackerId, gameTime);
+                Component alert = Component.translatableWithFallback("millenairekingdoms.feudal.pact_vanguard_triggered",
+                                "[Kingdoms] %s stepped forward as defensive pact ally to defend %s against %s!",
+                                ally.name(), defender.name(), attacker.name())
+                        .withStyle(ChatFormatting.RED);
+                PoliticsService.notifyRuler(level, attackerId, alert);
+                PoliticsService.notifyRuler(level, defenderId, alert);
+                PoliticsService.notifyRuler(level, allyId, alert);
             }
         }
-        return bestId;
     }
 
     private static DefensivePact createPact(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
@@ -289,8 +272,8 @@ public final class FeudalDiplomacyService {
         validateVassalPairEligible(data, feudalData, suzerainId, targetVassalId, settings);
 
         int pct = tributePercent == null
-                ? Math.clamp(settings.vassalDefaultTributePercent(), 10, 50)
-                : Math.clamp(tributePercent, 10, 50);
+                ? Math.clamp(settings.vassalDefaultTributePercent(), 0, 50)
+                : Math.clamp(tributePercent, 0, 50);
         long day = Math.max(0L, data.day());
 
         if (data.npcGoverned(targetVassalId)) {
@@ -330,8 +313,8 @@ public final class FeudalDiplomacyService {
         validateVassalPairEligible(data, feudalData, targetSuzerainId, vassalId, settings);
 
         int pct = tributePercent == null
-                ? Math.clamp(settings.vassalDefaultTributePercent(), 15, 50)
-                : Math.clamp(tributePercent, 15, 50);
+                ? Math.clamp(settings.vassalDefaultTributePercent(), 0, 50)
+                : Math.clamp(tributePercent, 0, 50);
         long day = Math.max(0L, data.day());
 
         if (data.npcGoverned(targetSuzerainId)) {
@@ -583,9 +566,9 @@ public final class FeudalDiplomacyService {
                 KingdomException.check(VassalService.activeContract(data, feudalData, ben) == null,
                         "millenairekingdoms.feudal.suzerain_is_vassal",
                         "A vassal kingdom cannot impose vassalization on another realm.");
-                KingdomException.check(proposal.tributePercent() >= 10 && proposal.tributePercent() <= 50,
+                KingdomException.check(proposal.tributePercent() >= 0 && proposal.tributePercent() <= 50,
                         "millenairekingdoms.feudal.tribute_range",
-                        "Treaty tribute percentage must be between 10 and 50.");
+                        "Treaty tribute percentage must be between 0 and 50.");
             }
         }
     }
@@ -689,9 +672,8 @@ public final class FeudalDiplomacyService {
                 DiplomacyService.treaty(level, data, war);
                 if (isInd)
                     VassalService.onWarPeace(level, data, feudalData, war, cfg);
-                FiefService.reconcileFiefs(data, feudalData);
                 feudalData.putVillageState(new VillageLoyaltyState(
-                        village, ben, cfg.conqueredInitialLoyalty(), 0, -1L, -1L, null));
+                        village, ben, cfg.conqueredInitialLoyalty(), 0, -1L, -1L));
                 Kingdom benRealm = data.kingdom(ben);
                 feudalData.putClaim(new CrownClaim(ceder, ben, benRealm == null ? village : benRealm.capital(),
                         day, day + Math.max(1, cfg.crownClaimDurationDays()), "CEDED_TERRITORY"));
@@ -712,7 +694,8 @@ public final class FeudalDiplomacyService {
                     feudalData.removePact(dp.kingdoms().low(), dp.kingdoms().high());
                 }
                 VassalService.establishVassalage(
-                        level, data, feudalData, vassal, suzerain, proposal.tributePercent(), cfg);
+                        level, data, feudalData, vassal, suzerain, proposal.tributePercent(),
+                        cfg.conqueredInitialLoyalty(), cfg);
                 yield ended;
             }
         };
@@ -786,8 +769,9 @@ public final class FeudalDiplomacyService {
         List<UUID> out = new ArrayList<>();
         for (DefensivePact pact : feudalData.activePactsOf(kingdomId, day)) {
             UUID allyId = pactPartner(pact, kingdomId);
-            War war = data.activeWar(allyId);
-            if (war != null && war.status() == WarStatus.ACTIVE && war.defenderKingdom().equals(allyId))
+            boolean defending = data.activeWars(allyId).stream()
+                    .anyMatch(war -> war.status() == WarStatus.ACTIVE && war.defenderKingdom().equals(allyId));
+            if (defending)
                 out.add(allyId);
         }
         out.sort(UUID::compareTo);

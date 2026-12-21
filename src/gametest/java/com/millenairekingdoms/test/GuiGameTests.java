@@ -299,12 +299,12 @@ public final class GuiGameTests {
             // Forged requests from non-ruler must change nothing
             for (var forged : new KingdomActionPayload[] {
                     KingdomActionPayload.of("FEUDAL_TAX_RELIEF", id(seat)),
-                    KingdomActionPayload.of("FEUDAL_FIEF_CREATE", id(seat)),
+                    KingdomActionPayload.of("FEUDAL_VASSAL_CREATE", id(seat)),
                     KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", kB.id())}) {
                 KingdomActions.handle(guest, forged);
                 guestTick(guest);
             }
-            h.assertTrue(feudal.fiefsForKingdom(kA.id()).isEmpty()
+            h.assertTrue(feudal.vassalsOf(kA.id()).isEmpty()
                             && feudal.activeProposalsForRecipient(kB.id(), Math.max(0L, d.day())).isEmpty()
                             && feudal.activePactsOf(kA.id(), Math.max(0L, d.day())).isEmpty(),
                     "Forged feudal actions from a non-ruler must change nothing");
@@ -316,25 +316,29 @@ public final class GuiGameTests {
                             && feudal.villageState(id(seat)).isTaxReliefActive(Math.max(0L, d.day())),
                     "Ruler FEUDAL_TAX_RELIEF must activate tax relief");
 
-            // Fief create -> attach -> detach -> revoke
+            // Vassal create -> transfer -> tribute 0% -> release
+            String vassalName = "MarchAlpha " + UUID.randomUUID().toString().substring(0, 6);
             guestTick(r.ruler());
-            KingdomActions.handle(r.ruler(), new KingdomActionPayload("FEUDAL_FIEF_CREATE",
-                    Optional.of(id(seat)), Optional.empty(), 0L, "MarchAlpha"));
-            var fiefs = feudal.fiefsForKingdom(kA.id());
-            h.assertTrue(fiefs.size() == 1 && "MarchAlpha".equals(fiefs.getFirst().name()),
-                    "Ruler FEUDAL_FIEF_CREATE must establish regional fief");
-            UUID fiefId = fiefs.getFirst().id();
+            KingdomActions.handle(r.ruler(), new KingdomActionPayload("FEUDAL_VASSAL_CREATE",
+                    Optional.of(id(seat)), Optional.empty(), 0L, vassalName));
+            var vassals = feudal.vassalsOf(kA.id());
+            h.assertTrue(vassals.size() == 1
+                            && vassalName.equals(d.kingdom(vassals.getFirst().vassalKingdomId()).name()),
+                    "Ruler FEUDAL_VASSAL_CREATE must establish vassal kingdom");
+            UUID vassalId = vassals.getFirst().vassalKingdomId();
             guestTick(r.ruler());
-            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_FIEF_ATTACH", fiefId, id(near)));
-            h.assertTrue(feudal.fief(fiefId).attachedVillages().contains(id(near)),
-                    "FEUDAL_FIEF_ATTACH must link nearby village");
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_VASSAL_TRANSFER", vassalId, id(near)));
+            h.assertTrue(vassalId.equals(d.owner(id(near))),
+                    "FEUDAL_VASSAL_TRANSFER must move village ownership to vassal");
             guestTick(r.ruler());
-            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_FIEF_DETACH", fiefId, id(near)));
-            h.assertTrue(!feudal.fief(fiefId).attachedVillages().contains(id(near)),
-                    "FEUDAL_FIEF_DETACH must remove village from fief");
+            KingdomActions.handle(r.ruler(), new KingdomActionPayload("FEUDAL_VASSAL_TRIBUTE",
+                    Optional.of(vassalId), Optional.empty(), 0L, ""));
+            h.assertTrue(feudal.vassalContract(vassalId).tributePercent() == 0,
+                    "FEUDAL_VASSAL_TRIBUTE must allow 0% exemption");
             guestTick(r.ruler());
-            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_FIEF_REVOKE", fiefId));
-            h.assertTrue(feudal.fief(fiefId) == null, "FEUDAL_FIEF_REVOKE must remove the fief");
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_VASSAL_RELEASE", vassalId));
+            h.assertTrue(feudal.vassalContract(vassalId) == null,
+                    "FEUDAL_VASSAL_RELEASE must remove the vassal contract");
 
             // Defensive pact propose -> accept -> break
             guestTick(r.ruler());
@@ -398,9 +402,14 @@ public final class GuiGameTests {
             h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal relief " + id(seat)) == 1
                             && feudal.villageState(id(seat)).isTaxReliefActive(Math.max(0L, d.day())),
                     "Ruler can grant tax relief via /kingdom feudal relief");
-            h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal fief create " + id(seat) + " CmdMarch") == 1
-                            && feudal.fiefsForKingdom(r.kingdom().id()).size() == 1,
-                    "Ruler can create fief via /kingdom feudal fief create");
+            String cmdVassalName = "CmdVassal" + UUID.randomUUID().toString().substring(0, 6);
+            h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal vassal create " + id(seat) + " " + cmdVassalName) == 1
+                            && feudal.vassalsOf(r.kingdom().id()).size() == 1,
+                    "Ruler can create vassal via /kingdom feudal vassal create");
+            UUID vasId = feudal.vassalsOf(r.kingdom().id()).getFirst().vassalKingdomId();
+            h.assertTrue(Stage5Support.run(r.ruler(), "kingdom feudal vassal tribute " + vasId + " 0") == 1
+                            && feudal.vassalContract(vasId).tributePercent() == 0,
+                    "Ruler can set vassal tribute to 0% via /kingdom feudal vassal tribute");
 
             h.assertTrue(Stage5Support.run(r.ruler(), "kingdoms feudal status " + r.kingdom().id()) == -1,
                     "Non-OP player cannot execute /kingdoms feudal status");

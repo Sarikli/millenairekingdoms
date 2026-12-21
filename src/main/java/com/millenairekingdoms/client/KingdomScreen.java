@@ -49,10 +49,10 @@ public final class KingdomScreen extends Screen {
     UUID selectedRoadA, selectedRoadB;
     boolean confirmRoadCancel;
     int feudalSection = 0;
-    UUID selectedFeudalVillage, selectedFief, selectedAttachCandidate, selectedAttachedMember;
+    UUID selectedFeudalVillage;
     UUID selectedRelationTarget, selectedProposal, selectedCededVillage;
     String selectedRelationKind = "";
-    boolean confirmFiefRevoke, confirmVassalRelease, confirmPactBreak;
+    boolean confirmVassalRelease, confirmPactBreak;
     int peaceTermIndex = 0;
     boolean peaceWeBenefit = true;
     String peaceAmount = "";
@@ -199,7 +199,6 @@ public final class KingdomScreen extends Screen {
         confirmConstructionCancel = false;
         confirmShipmentCancel = false;
         confirmRoadCancel = false;
-        confirmFiefRevoke = false;
         confirmVassalRelease = false;
         confirmPactBreak = false;
         rebuildWidgets();

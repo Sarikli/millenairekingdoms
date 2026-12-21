@@ -72,11 +72,6 @@ public final class AtlasViews {
                     .append(colors.color(owner));
             if (owner != null) {
                 fingerprint.append('/').append(data.kingdom(owner).name());
-                if (feudal != null) {
-                    var f = feudal.fiefGoverningVillage(owner, v.getId().uuid());
-                    if (f != null)
-                        fingerprint.append('/').append(f.id()).append('/').append(v.getId().uuid().equals(f.seatVillageId()));
-                }
             }
         }
         data.wars()
@@ -96,7 +91,8 @@ public final class AtlasViews {
                     .stream()
                     .sorted(Comparator.comparing(com.millenairekingdoms.feudal.FeudalSavedData.VassalContract::vassalKingdomId))
                     .forEach(vc -> fingerprint.append('/').append(vc.vassalKingdomId())
-                            .append("->").append(vc.suzerainKingdomId()).append('%').append(vc.tributePercent()));
+                            .append("->").append(vc.suzerainKingdomId()).append('%').append(vc.tributePercent())
+                            .append('L').append(vc.loyalty()).append(vc.tributeWithheld() ? 'W' : 'P'));
             feudal.allPacts()
                     .stream()
                     .filter(p -> feudalDay <= p.expiresDay())
@@ -148,14 +144,6 @@ public final class AtlasViews {
                 tag.putUUID("kingdom", owner);
                 tag.putString("kingdomName", data.kingdom(owner).name());
                 ids.add(owner);
-                if (feudal != null) {
-                    var f = feudal.fiefGoverningVillage(owner, id);
-                    if (f != null) {
-                        tag.putUUID("fief", f.id());
-                        tag.putString("fiefName", f.name());
-                        tag.putBoolean("fiefSeat", id.equals(f.seatVillageId()));
-                    }
-                }
             }
             list.add(tag);
         }
@@ -387,7 +375,6 @@ public final class AtlasViews {
             if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                 long feudalDay = Math.max(0L, data.day());
-                out.putInt("fiefCount", feudal.fiefsForKingdom(id).size());
                 var claims = new ListTag();
                 for (var c : feudal.activeClaimsOf(id, feudalDay)) {
                     var t = new CompoundTag();
@@ -406,6 +393,8 @@ public final class AtlasViews {
                     var suzRealm = data.kingdom(myContract.suzerainKingdomId());
                     out.putString("suzerainName", suzRealm == null ? "?" : suzRealm.name());
                     out.putInt("tributePercent", myContract.tributePercent());
+                    out.putInt("vassalLoyalty", myContract.loyalty());
+                    out.putBoolean("tributeWithheld", myContract.tributeWithheld());
                 }
                 var myVassals = new ListTag();
                 for (var vc : feudal.vassalsOf(id)) {
@@ -414,6 +403,8 @@ public final class AtlasViews {
                     var vasRealm = data.kingdom(vc.vassalKingdomId());
                     t.putString("vassalName", vasRealm == null ? "?" : vasRealm.name());
                     t.putInt("tributePercent", vc.tributePercent());
+                    t.putInt("vassalLoyalty", vc.loyalty());
+                    t.putBoolean("tributeWithheld", vc.tributeWithheld());
                     myVassals.add(t);
                 }
                 out.put("vassals", myVassals);

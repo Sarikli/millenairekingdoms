@@ -312,7 +312,9 @@ public final class HistoryHooks {
                     && !oldKingdoms.get(k.getUUID("id")).hasUUID("fallenInWar"))
                 out.add(event(level, HistoryEvent.Kind.COLLAPSE, k.getUUID("fallenInWar") + "/" + k.getUUID("id"),
                         List.of(describe.apply(k.getUUID("id"))), List.of(place(level, k.getUUID("capital"))), null, "",
-                        "CAPITAL_CONQUERED", "FALLEN", Map.of()));
+                        KingdomSavedData.INTERNAL_COLLAPSE.equals(k.getUUID("fallenInWar")) ? "INTERNAL_COLLAPSE"
+                                                                                            : "CAPITAL_CONQUERED",
+                        "FALLEN", Map.of()));
         var allRulers = new java.util.HashSet<>(oldRulers.keySet());
         allRulers.addAll(rulers.keySet());
         for (var id : allRulers)

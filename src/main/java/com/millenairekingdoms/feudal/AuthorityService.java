@@ -1,6 +1,5 @@
 package com.millenairekingdoms.feudal;
 
-import com.millenairekingdoms.feudal.FeudalSavedData.Fief;
 import com.millenairekingdoms.feudal.FeudalSavedData.VillageLoyaltyState;
 import com.millenairekingdoms.kingdom.KingdomSavedData;
 import com.millenairekingdoms.kingdom.KingdomSavedData.Kingdom;
@@ -14,39 +13,25 @@ import org.millenaire.village.Village;
 
 /**
  * Pure chunk-free administrative authority and tax efficiency calculations based on real horizontal distance from
- * the village's governing seat (Kingdom Capital or assigned Fief Seat) and Royal Road connectivity.
+ * the village's kingdom capital and Royal Road connectivity.
  */
 public final class AuthorityService {
-    public record SeatContext(UUID governingSeatId, boolean governedByFiefSeat, UUID fiefId,
-            double horizontalDistance, boolean roadConnected, boolean sameCulture) {}
+    public record SeatContext(UUID governingSeatId, double horizontalDistance, boolean roadConnected,
+            boolean sameCulture) {}
 
     private AuthorityService() {}
 
     public static SeatContext resolveSeat(ServerLevel level, KingdomSavedData kingdomData, FeudalSavedData feudalData,
             UUID kingdomId, UUID villageId) {
         if (kingdomData == null || kingdomId == null || villageId == null)
-            return new SeatContext(villageId, false, null, 0.0, false, true);
+            return new SeatContext(villageId, 0.0, false, true);
         Kingdom kingdom = kingdomData.kingdom(kingdomId);
         if (kingdom == null || kingdom.fallen())
-            return new SeatContext(villageId, false, null, 0.0, false, true);
+            return new SeatContext(villageId, 0.0, false, true);
 
         UUID governingSeatId = kingdom.capital();
-        boolean governedByFiefSeat = false;
-        UUID fiefId = null;
-        if (feudalData != null && !villageId.equals(kingdom.capital())) {
-            Fief fief = feudalData.fiefGoverningVillage(kingdomId, villageId);
-            if (fief != null) {
-                fiefId = fief.id();
-                if (!villageId.equals(fief.seatVillageId()) && fief.attachedVillages().contains(villageId)
-                        && kingdomId.equals(kingdomData.owner(fief.seatVillageId()))) {
-                    governingSeatId = fief.seatVillageId();
-                    governedByFiefSeat = true;
-                }
-            }
-        }
-
         if (villageId.equals(governingSeatId))
-            return new SeatContext(governingSeatId, governedByFiefSeat, fiefId, 0.0, true, true);
+            return new SeatContext(governingSeatId, 0.0, true, true);
 
         Village member = PoliticsService.village(level, villageId);
         Village seat = PoliticsService.village(level, governingSeatId);
@@ -59,8 +44,7 @@ public final class AuthorityService {
                 && RoadSavedData.get(level).areLinkedOnNetwork(kingdomData, kingdomId, governingSeatId, villageId);
         boolean sameCulture = member == null || seat == null
                 || Objects.equals(member.getCultureId(), seat.getCultureId());
-        return new SeatContext(governingSeatId, governedByFiefSeat, fiefId, horizontalDistance, roadConnected,
-                sameCulture);
+        return new SeatContext(governingSeatId, horizontalDistance, roadConnected, sameCulture);
     }
 
     public static double authority(SeatContext ctx, FeudalConfig.Settings cfg) {

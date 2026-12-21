@@ -26,11 +26,12 @@ public final class FeudalConfig {
     public static ModConfigSpec.IntValue BANKRUPT_DAILY_PENALTY;
     public static ModConfigSpec.IntValue UNREST_THRESHOLD;
     public static ModConfigSpec.IntValue CRITICAL_UNREST_THRESHOLD;
-    public static ModConfigSpec.IntValue FIEF_MIN_SEAT_LEVEL;
-    public static ModConfigSpec.IntValue FIEF_MAX_ATTACH_DISTANCE;
-    public static ModConfigSpec.IntValue FIEF_CROWN_TAX_PERCENT;
-    public static ModConfigSpec.IntValue FIEF_SEAT_AUTONOMY_BONUS;
-    public static ModConfigSpec.IntValue FIEF_REVOKE_LOYALTY_PENALTY;
+    public static ModConfigSpec.IntValue VASSAL_MIN_CAPITAL_LEVEL;
+    public static ModConfigSpec.IntValue VASSAL_DEFAULT_LOYALTY;
+    public static ModConfigSpec.IntValue VASSAL_TRANSFER_LOYALTY_BONUS;
+    public static ModConfigSpec.IntValue VASSAL_DISOBEDIENCE_THRESHOLD;
+    public static ModConfigSpec.IntValue VASSAL_REBELLION_THRESHOLD;
+    public static ModConfigSpec.IntValue VILLAGE_CHAIN_REBELLION_THRESHOLD;
     public static ModConfigSpec.IntValue CROWN_CLAIM_DURATION_DAYS;
     public static ModConfigSpec.IntValue SHATTER_MIN_VILLAGES;
     public static ModConfigSpec.IntValue SHATTER_LOW_LOYALTY_AVERAGE;
@@ -52,8 +53,9 @@ public final class FeudalConfig {
             int roadDailyLoyaltyBonus, int peaceDailyLoyaltyBonus, int developedSeatDailyLoyaltyBonus,
             int taxReliefDurationDays, int taxReliefDailyLoyaltyBonus, int maxDistanceDailyPenalty,
             int warExhaustionStartDays, int raidLossMemoryDays, int raidLossDailyPenalty, int bankruptDailyPenalty,
-            int unrestThreshold, int criticalUnrestThreshold, int fiefMinSeatLevel, int fiefMaxAttachDistance,
-            int fiefCrownTaxPercent, int fiefSeatAutonomyBonus, int fiefRevokeLoyaltyPenalty,
+            int unrestThreshold, int criticalUnrestThreshold, int vassalMinCapitalLevel, int vassalDefaultLoyalty,
+            int vassalTransferLoyaltyBonus, int vassalDisobedienceThreshold, int vassalRebellionThreshold,
+            int villageChainRebellionThreshold,
             int crownClaimDurationDays, int shatterMinVillages, int shatterLowLoyaltyAverage,
             int vassalDefaultTributePercent, int vassalTributeIntervalDays, boolean vassalAutoDefense,
             int independenceHoldDays, int independenceTruceDays, int defensivePactDurationDays,
@@ -61,15 +63,15 @@ public final class FeudalConfig {
             int vassalOfferMinRelation, int maxVassalsPerSuzerain) {
         public static final Settings DEFAULT = new Settings(
                 true, 200, 450, 600, 0.20, 0.20, 75, 45, 3, 60, 2, 1, 1, 10, 4, 4, 10, 10, 3, 2, 40, 20,
-                3, 600, 50, 2, 20, 45, 5, 30, 25, 1, true, 12, 20, 30, 30, 2, 5, 25, 3);
+                3, 75, 15, 50, 25, 25, 45, 5, 30, 25, 1, true, 12, 20, 30, 30, 2, 5, 25, 3);
     }
 
     private FeudalConfig() {}
 
     public static void define(ModConfigSpec.Builder b) {
-        b.comment("Feudalism and Diplomacy: distance authority, village loyalty, cultural integration, fiefs, and vassals.")
+        b.comment("Feudalism and Diplomacy: distance authority, village loyalty, cultural integration, vassals, and treaties.")
                 .push("feudalism");
-        ENABLED = b.comment("Enable feudal distance authority, village loyalty, fiefs, vassals, and diplomatic treaties.")
+        ENABLED = b.comment("Enable feudal distance authority, village loyalty, vassals, and diplomatic treaties.")
                 .define("enabled", true);
         FULL_AUTHORITY_DISTANCE = b.comment("Horizontal distance in blocks where non-road member villages keep 100% authority.")
                 .defineInRange("fullAuthorityDistance", 200, 32, 10000);
@@ -113,16 +115,18 @@ public final class FeudalConfig {
                 .defineInRange("unrestThreshold", 40, 1, 90);
         CRITICAL_UNREST_THRESHOLD = b.comment("Critical loyalty threshold below which tax falls to 25% and secession looms.")
                 .defineInRange("criticalUnrestThreshold", 20, 1, 80);
-        FIEF_MIN_SEAT_LEVEL = b.comment("Minimum town hall level required for a member village to become a regional fief seat.")
-                .defineInRange("fiefMinSeatLevel", 3, 1, 10);
-        FIEF_MAX_ATTACH_DISTANCE = b.comment("Maximum horizontal distance in blocks between a fief seat and an attached village.")
-                .defineInRange("fiefMaxAttachDistance", 600, 64, 10000);
-        FIEF_CROWN_TAX_PERCENT = b.comment("Percentage of daily tax collected from a fief that goes to the crown (remainder stays at the seat).")
-                .defineInRange("fiefCrownTaxPercent", 50, 0, 100);
-        FIEF_SEAT_AUTONOMY_BONUS = b.comment("Daily loyalty bonus granted to a village elevated as a regional fief seat.")
-                .defineInRange("fiefSeatAutonomyBonus", 2, 0, 10);
-        FIEF_REVOKE_LOYALTY_PENALTY = b.comment("Immediate loyalty penalty applied to the seat when a regional fief is revoked (half to attached villages).")
-                .defineInRange("fiefRevokeLoyaltyPenalty", 20, 0, 100);
+        VASSAL_MIN_CAPITAL_LEVEL = b.comment("Minimum town hall level required to found a vassal kingdom from an owned member village.")
+                .defineInRange("vassalMinCapitalLevel", 3, 1, 10);
+        VASSAL_DEFAULT_LOYALTY = b.comment("Starting loyalty (0..100) for newly established vassal kingdoms.")
+                .defineInRange("vassalDefaultLoyalty", 75, 10, 100);
+        VASSAL_TRANSFER_LOYALTY_BONUS = b.comment("Immediate loyalty bonus granted to a vassal when a member village is transferred to it.")
+                .defineInRange("vassalTransferLoyaltyBonus", 15, 0, 50);
+        VASSAL_DISOBEDIENCE_THRESHOLD = b.comment("Vassal loyalty threshold below which tribute is withheld, vassals skip mutual defense, and chain uprisings trigger.")
+                .defineInRange("vassalDisobedienceThreshold", 50, 10, 90);
+        VASSAL_REBELLION_THRESHOLD = b.comment("Vassal loyalty threshold below which daily logarithmic independence war risk begins.")
+                .defineInRange("vassalRebellionThreshold", 25, 5, 60);
+        VILLAGE_CHAIN_REBELLION_THRESHOLD = b.comment("Member village loyalty threshold below which villages join a triggered zero-loyalty chain rebellion.")
+                .defineInRange("villageChainRebellionThreshold", 25, 5, 60);
         CROWN_CLAIM_DURATION_DAYS = b.comment("Duration in kingdom days for historical crown claims over seceded realms.")
                 .defineInRange("crownClaimDurationDays", 45, 1, 365);
         SHATTER_MIN_VILLAGES = b.comment("Minimum total villages a kingdom must hold to be eligible for imperial realm shattering.")
@@ -130,7 +134,7 @@ public final class FeudalConfig {
         SHATTER_LOW_LOYALTY_AVERAGE = b.comment("Maximum average non-capital loyalty eligible to trigger imperial realm shattering.")
                 .defineInRange("shatterLowLoyaltyAverage", 30, 5, 60);
         VASSAL_DEFAULT_TRIBUTE_PERCENT = b.comment("Default percentage of daily gross income a vassal kingdom pays as tribute to its suzerain.")
-                .defineInRange("vassalDefaultTributePercent", 25, 0, 75);
+                .defineInRange("vassalDefaultTributePercent", 25, 0, 50);
         VASSAL_TRIBUTE_INTERVAL_DAYS = b.comment("Kingdom days between dispatched vassal tribute caravans.")
                 .defineInRange("vassalTributeIntervalDays", 1, 1, 30);
         VASSAL_AUTO_DEFENSE = b.comment("If true, external war declarations against a vassal are intercepted by its free suzerain.")
@@ -178,11 +182,12 @@ public final class FeudalConfig {
                 BANKRUPT_DAILY_PENALTY.get(),
                 UNREST_THRESHOLD.get(),
                 CRITICAL_UNREST_THRESHOLD.get(),
-                FIEF_MIN_SEAT_LEVEL.get(),
-                FIEF_MAX_ATTACH_DISTANCE.get(),
-                FIEF_CROWN_TAX_PERCENT.get(),
-                FIEF_SEAT_AUTONOMY_BONUS.get(),
-                FIEF_REVOKE_LOYALTY_PENALTY.get(),
+                VASSAL_MIN_CAPITAL_LEVEL.get(),
+                VASSAL_DEFAULT_LOYALTY.get(),
+                VASSAL_TRANSFER_LOYALTY_BONUS.get(),
+                VASSAL_DISOBEDIENCE_THRESHOLD.get(),
+                VASSAL_REBELLION_THRESHOLD.get(),
+                VILLAGE_CHAIN_REBELLION_THRESHOLD.get(),
                 CROWN_CLAIM_DURATION_DAYS.get(),
                 SHATTER_MIN_VILLAGES.get(),
                 SHATTER_LOW_LOYALTY_AVERAGE.get(),

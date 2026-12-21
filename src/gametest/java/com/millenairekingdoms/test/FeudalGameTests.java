@@ -10,7 +10,6 @@ import com.millenairekingdoms.feudal.FeudalSavedData.CrownClaim;
 import com.millenairekingdoms.feudal.FeudalSavedData.DefensivePact;
 import com.millenairekingdoms.feudal.FeudalDiplomacyService;
 import com.millenairekingdoms.feudal.FeudalSavedData.DiplomaticProposal;
-import com.millenairekingdoms.feudal.FeudalSavedData.Fief;
 import com.millenairekingdoms.feudal.FeudalSavedData.PeaceProposal;
 import com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind;
 import com.millenairekingdoms.feudal.FeudalSavedData.ProposalKind;
@@ -20,7 +19,6 @@ import com.millenairekingdoms.feudal.FeudalSavedData.TributeStatus;
 import com.millenairekingdoms.feudal.FeudalSavedData.VassalContract;
 import com.millenairekingdoms.feudal.FeudalSavedData.VillageLoyaltyState;
 import net.minecraft.util.RandomSource;
-import com.millenairekingdoms.feudal.FiefService;
 import com.millenairekingdoms.feudal.LoyaltyService;
 import com.millenairekingdoms.feudal.SecessionService;
 import com.millenairekingdoms.feudal.VassalService;
@@ -59,6 +57,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
@@ -76,9 +75,10 @@ import org.millenaire.village.VillageId;
 import org.millenaire.village.VillageSavedData;
 
 /**
- * Paired-JVM verification suite ({@code verifyFeudal}) for 1.3.0 Phase 1: chunk-free distance/road authority,
- * tax efficiency scaling, transparent daily loyalty, cultural integration, tax relief, unrest/defeat penalties,
- * fief seat resolution, and cross-JVM persistence of {@code data/millenairekingdoms_feudal.dat}.
+ * Paired-JVM verification suite ({@code verifyFeudal}) for 1.3.0 Feudalism and Diplomacy: chunk-free distance/road
+ * authority, tax efficiency scaling, transparent daily loyalty, cultural integration, tax relief, unrest/defeat
+ * penalties, unified vassal kingdoms, chain rebellions, total imperial collapse, multi-front alliance/vassal war entry,
+ * and cross-JVM persistence of {@code data/millenairekingdoms_feudal.dat}.
  */
 @PrefixGameTestTemplate(false)
 public final class FeudalGameTests {
@@ -328,12 +328,12 @@ public final class FeudalGameTests {
 
             // Verify < 40 unrest halves tax (20 -> 10) and < 20 critical unrest drops tax to 25% (20 -> 5).
             feudal.putVillageState(new VillageLoyaltyState(
-                    member.getId().uuid(), k.id(), 30, cfg.integrationRequiredDays(), -1L, -1L, null));
+                    member.getId().uuid(), k.id(), 30, cfg.integrationRequiredDays(), -1L, -1L));
             h.assertTrue(EconomyService.memberDailyIncome(level, data, feudal, k.id(), member.getId().uuid()) == 10L,
                     "Loyalty < 40 unrest must halve member tax to 10 deniers");
 
             feudal.putVillageState(new VillageLoyaltyState(
-                    member.getId().uuid(), k.id(), 10, cfg.integrationRequiredDays(), -1L, -1L, null));
+                    member.getId().uuid(), k.id(), 10, cfg.integrationRequiredDays(), -1L, -1L));
             h.assertTrue(EconomyService.memberDailyIncome(level, data, feudal, k.id(), member.getId().uuid()) == 5L,
                     "Loyalty < 20 critical unrest must reduce member tax to 25% (5 deniers)");
             h.succeed();
@@ -343,49 +343,58 @@ public final class FeudalGameTests {
     }
 
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
-    public static void fiefSeatResolutionStabilizesAttachedForeignFrontierVillage(GameTestHelper h) {
+    public static void createVassalFromVillageTransferVillageAndAdjustZeroToFiftyTribute(GameTestHelper h) {
         ServerLevel level = h.getLevel();
         BlockPos base = nextOrigin(false);
-        Village capital = village(level, "millenaire:norman", "Imperial Seat", base, 4, true);
-        Village fiefSeat = village(level, "millenaire:byzantines", "Frontier Seat", base.offset(1200, 0, 0), 4, false);
-        Village attached = village(
-                level, "millenaire:byzantines", "Attached Frontier", base.offset(1320, 0, 0), 4, false);
+        Village capital = village(level, "millenaire:norman", "VassalSuzCap", base, 4, true);
+        Village lowVillage = village(level, "millenaire:norman", "LowVill", base.offset(120, 0, 0), 1, false);
+        Village devVillage = village(level, "millenaire:byzantines", "DevVill", base.offset(300, 0, 0), 3, false);
+        Village extraVillage = village(level, "millenaire:byzantines", "ExtraVill", base.offset(420, 0, 0), 2, false);
         try {
             KingdomSavedData data = new KingdomSavedData();
             FeudalSavedData feudal = new FeudalSavedData();
             FeudalConfig.Settings cfg = FeudalConfig.current();
-            var k = data.create("FiefTest " + UUID.randomUUID(), capital.getId().uuid());
-            data.attach(k.id(), fiefSeat.getId().uuid());
-            data.attach(k.id(), attached.getId().uuid());
+            var k = data.create("SuzCreate " + UUID.randomUUID(), capital.getId().uuid());
+            data.attach(k.id(), lowVillage.getId().uuid());
+            data.attach(k.id(), devVillage.getId().uuid());
+            data.attach(k.id(), extraVillage.getId().uuid());
 
-            UUID fiefId = UUID.randomUUID();
-            Fief fief = new Fief(fiefId, k.id(), fiefSeat.getId().uuid(), "Eastern March",
-                    Set.of(attached.getId().uuid()), 1L);
-            feudal.putFief(fief);
+            assertRejected(h, () -> VassalService.createVassalFromVillage(level, data, feudal, k.id(),
+                    capital.getId().uuid(), "BadCap", 25, cfg), "Capital cannot become a vassal capital");
+            assertRejected(h, () -> VassalService.createVassalFromVillage(level, data, feudal, k.id(),
+                    lowVillage.getId().uuid(), "BadLvl", 25, cfg), "Village below level 3 cannot become a vassal capital");
 
-            var attachedCtx = AuthorityService.resolveSeat(
-                    level, data, feudal, k.id(), attached.getId().uuid());
-            var attachedBd = LoyaltyService.breakdown(
-                    level, data, feudal, k.id(), attached.getId().uuid(), 10L, cfg);
-            h.assertTrue(attachedCtx.governedByFiefSeat()
-                            && fiefSeat.getId().uuid().equals(attachedCtx.governingSeatId())
-                            && attachedCtx.sameCulture()
-                            && Math.abs(attachedCtx.horizontalDistance() - 120.0) < 0.01,
-                    "Attached village must compute distance (120m) and culture relative to its Byzantine Fief Seat");
-            h.assertTrue(Math.abs(AuthorityService.authority(attachedCtx, cfg) - 1.0) < 1e-9
-                            && attachedBd.culturePenalty() == 0 && attachedBd.distancePenalty() == 0,
-                    "Attached foreign village near same-culture Fief Seat gets 1.0 authority and zero penalties");
+            var vassal = VassalService.createVassalFromVillage(level, data, feudal, k.id(),
+                    devVillage.getId().uuid(), "Byzantine March", 25, cfg);
+            VassalContract vc = feudal.vassalContract(vassal.id());
+            h.assertTrue(vassal.capital().equals(devVillage.getId().uuid())
+                            && vc != null && k.id().equals(vc.suzerainKingdomId())
+                            && vc.tributePercent() == 25
+                            && vc.loyalty() == cfg.vassalDefaultLoyalty()
+                            && !vc.tributeWithheld(),
+                    "Created vassal kingdom must bind to suzerain with 25% tribute and default loyalty 75");
 
-            var seatCtx = AuthorityService.resolveSeat(
-                    level, data, feudal, k.id(), fiefSeat.getId().uuid());
-            h.assertTrue(!seatCtx.governedByFiefSeat()
-                            && capital.getId().uuid().equals(seatCtx.governingSeatId())
-                            && !seatCtx.sameCulture()
-                            && seatCtx.horizontalDistance() > 1100.0,
-                    "The Fief Seat itself must still answer to the distant Norman capital");
+            feudal.putVassalContract(new VassalContract(vc.vassalKingdomId(), vc.suzerainKingdomId(),
+                    vc.tributePercent(), vc.startDay(), vc.lastTributeDay(), 60, false));
+            VassalContract afterTransfer = VassalService.transferVillageToVassal(level, data, feudal, k.id(),
+                    vassal.id(), extraVillage.getId().uuid(), cfg);
+            h.assertTrue(vassal.id().equals(data.owner(extraVillage.getId().uuid()))
+                            && afterTransfer.loyalty() == 60 + cfg.vassalTransferLoyaltyBonus(),
+                    "Transferring a village to vassal must move ownership and add +15 loyalty");
+
+            VassalContract exempt = VassalService.setTributeRate(level, data, feudal, k.id(), vassal.id(), 0, cfg);
+            h.assertTrue(exempt.tributePercent() == 0
+                            && VassalService.dailyTributeWithheld(data, feudal, vassal.id(), 20L) == 0L,
+                    "0% tribute exemption must hold zero tribute");
+            VassalContract maxRate = VassalService.setTributeRate(level, data, feudal, k.id(), vassal.id(), 50, cfg);
+            h.assertTrue(maxRate.tributePercent() == 50, "50% tribute rate must be accepted");
+            assertRejected(h, () -> VassalService.setTributeRate(level, data, feudal, k.id(), vassal.id(), -1, cfg),
+                    "Negative tribute rate must be rejected");
+            assertRejected(h, () -> VassalService.setTributeRate(level, data, feudal, k.id(), vassal.id(), 51, cfg),
+                    "Tribute rate above 50% must be rejected");
             h.succeed();
         } finally {
-            remove(level, capital, fiefSeat, attached);
+            remove(level, capital, lowVillage, devVillage, extraVillage);
         }
     }
 
@@ -402,12 +411,11 @@ public final class FeudalGameTests {
             UUID kId = saved.getUUID("kingdom");
             UUID suzerainId = saved.getUUID("suzerain");
             UUID allyId = saved.getUUID("ally");
-            UUID seatId = saved.getUUID("seat");
             UUID memId = saved.getUUID("member");
-            UUID fiefId = saved.getUUID("fiefId");
             long savedDay = saved.getLong("day");
             int savedLoyalty = saved.getInt("loyalty");
-            long savedLocalOwed = saved.getLong("localOwed");
+            int savedVassalLoyalty = saved.getInt("vassalLoyalty");
+            boolean savedVassalWithheld = saved.getBoolean("vassalTributeWithheld");
             long savedTributeAmount = saved.getLong("tributeAmount");
             UUID savedTributeId = saved.hasUUID("tributeId") ? saved.getUUID("tributeId") : null;
             UUID savedProposalId = saved.hasUUID("proposalId") ? saved.getUUID("proposalId") : null;
@@ -415,19 +423,14 @@ public final class FeudalGameTests {
 
             VillageLoyaltyState restoredState = feudal.villageState(memId);
             h.assertTrue(restoredState != null && restoredState.loyalty() == savedLoyalty
-                            && restoredState.ownerKingdomId().equals(kId)
-                            && fiefId.equals(restoredState.governingFiefId()),
+                            && restoredState.ownerKingdomId().equals(kId),
                     "VillageLoyaltyState must reload identically from millenairekingdoms_feudal.dat");
-            Fief restoredFief = feudal.fief(fiefId);
-            h.assertTrue(restoredFief != null && restoredFief.seatVillageId().equals(seatId)
-                            && restoredFief.attachedVillages().contains(memId),
-                    "Fief record must reload identically");
-            h.assertTrue(feudal.localOwed(seatId) == savedLocalOwed && savedLocalOwed > 0L,
-                    "Fief localOwed balance must reload identically from millenairekingdoms_feudal.dat");
             VassalContract restoredContract = feudal.vassalContract(kId);
             h.assertTrue(restoredContract != null && restoredContract.suzerainKingdomId().equals(suzerainId)
-                            && restoredContract.tributePercent() == 25,
-                    "VassalContract must reload identically");
+                            && restoredContract.tributePercent() == 25
+                            && restoredContract.loyalty() == savedVassalLoyalty
+                            && restoredContract.tributeWithheld() == savedVassalWithheld,
+                    "VassalContract including loyalty and tributeWithheld must reload identically");
             h.assertTrue(feudal.lastVassalDay() == savedDay && savedTributeId != null,
                     "lastVassalDay and dispatched tribute id must reload identically");
             TributeShipment restoredTs = feudal.tributeShipment(savedTributeId);
@@ -456,6 +459,45 @@ public final class FeudalGameTests {
             h.assertTrue(feudal.lastProcessedDay() == savedDay
                             && !LoyaltyService.stepDay(level, data, savedDay, cfg),
                     "Re-running stepDay on the already persisted day must be idempotent");
+
+            // Legacy FORMAT=1 compatibility: fief tags ignored and missing vassal loyalty defaults to 75.
+            UUID legVillageId = UUID.randomUUID();
+            UUID legOwnerId = UUID.randomUUID();
+            UUID legVasId = UUID.randomUUID();
+            UUID legSuzId = UUID.randomUUID();
+            CompoundTag legacy = new CompoundTag();
+            legacy.putInt("format", 1);
+            legacy.putLong("lastFiefTaxDay", 3L);
+            ListTag legFiefs = new ListTag();
+            CompoundTag legFief = new CompoundTag();
+            legFief.putUUID("id", UUID.randomUUID());
+            legFiefs.add(legFief);
+            legacy.put("fiefs", legFiefs);
+            legacy.put("localOwed", new ListTag());
+            ListTag legVillages = new ListTag();
+            CompoundTag legVt = new CompoundTag();
+            legVt.putUUID("villageId", legVillageId);
+            legVt.putUUID("ownerKingdomId", legOwnerId);
+            legVt.putInt("loyalty", 61);
+            legVt.putInt("integrationDays", 12);
+            legVt.putUUID("governingFiefId", UUID.randomUUID());
+            legVillages.add(legVt);
+            legacy.put("villages", legVillages);
+            ListTag legVassals = new ListTag();
+            CompoundTag legVc = new CompoundTag();
+            legVc.putUUID("vassalKingdomId", legVasId);
+            legVc.putUUID("suzerainKingdomId", legSuzId);
+            legVc.putInt("tributePercent", 20);
+            legVc.putLong("startDay", 1L);
+            legVassals.add(legVc);
+            legacy.put("vassals", legVassals);
+            FeudalSavedData loadedLegacy = FeudalSavedData.load(legacy, level.registryAccess());
+            VillageLoyaltyState legState = loadedLegacy.villageState(legVillageId);
+            VassalContract legContract = loadedLegacy.vassalContract(legVasId);
+            h.assertTrue(legState != null && legState.loyalty() == 61
+                            && legContract != null && legContract.loyalty() == 75
+                            && !legContract.tributeWithheld(),
+                    "Legacy FORMAT=1 save with fief tags and missing vassal loyalty must load cleanly");
             h.succeed();
             return;
         }
@@ -476,12 +518,9 @@ public final class FeudalGameTests {
         var ally = data.create("PersistAlly " + UUID.randomUUID(), allyCap.getId().uuid());
 
         long nextDay = Math.max(Math.max(0L, data.day()), Math.max(0L, feudal.lastProcessedDay())) + 1L;
-        UUID fiefId = UUID.randomUUID();
-        feudal.putFief(new Fief(fiefId, k.id(), seat.getId().uuid(), "Crown March",
-                Set.of(mem.getId().uuid()), nextDay));
-        feudal.putVillageState(new VillageLoyaltyState(seat.getId().uuid(), k.id(), 70, 5, -1L, -1L, fiefId));
-        feudal.putVillageState(new VillageLoyaltyState(mem.getId().uuid(), k.id(), 62, 5, nextDay + 5L, -1L, fiefId));
-        feudal.putVassalContract(new VassalContract(k.id(), suz.id(), 25, nextDay, -1L));
+        feudal.putVillageState(new VillageLoyaltyState(seat.getId().uuid(), k.id(), 70, 5, -1L, -1L));
+        feudal.putVillageState(new VillageLoyaltyState(mem.getId().uuid(), k.id(), 62, 5, nextDay + 5L, -1L));
+        feudal.putVassalContract(new VassalContract(k.id(), suz.id(), 25, nextDay, -1L, 78, false));
         feudal.putClaim(new CrownClaim(suz.id(), k.id(), cap.getId().uuid(), nextDay, nextDay + 45L, "SECESSION"));
         feudal.putPact(new DefensivePact(Pair.of(suz.id(), ally.id()), nextDay, nextDay + 30L));
         UUID proposalId = UUID.randomUUID();
@@ -492,25 +531,24 @@ public final class FeudalGameTests {
         h.assertTrue(KingdomDay.run(level, data, nextDay),
                 "KingdomDay.run must execute once and invoke LoyaltyService.stepDay");
         VillageLoyaltyState afterDay = feudal.villageState(mem.getId().uuid());
-        long seatLocalOwed = feudal.localOwed(seat.getId().uuid());
+        VassalContract afterVc = feudal.vassalContract(k.id());
         TributeShipment dispatched = feudal.activeTributeForVassal(k.id());
         ReparationObligation afterRep = feudal.reparation(k.id());
-        h.assertTrue(afterDay != null && feudal.lastProcessedDay() == nextDay && seatLocalOwed > 0L
+        h.assertTrue(afterDay != null && feudal.lastProcessedDay() == nextDay && afterVc != null
                         && feudal.lastVassalDay() == nextDay && dispatched != null && dispatched.amountDeniers() > 0L
                         && feudal.lastDiplomacyDay() == nextDay && afterRep != null && afterRep.remainingDeniers() > 0L,
-                "Loyalty state, localOwed, tribute shipment, lastDiplomacyDay, and reparation must update during KingdomDay.run");
+                "Loyalty state, vassal contract, tribute shipment, lastDiplomacyDay, and reparation must update during KingdomDay.run");
 
         CompoundTag saved = new CompoundTag();
         saved.putUUID("kingdom", k.id());
         saved.putUUID("suzerain", suz.id());
         saved.putUUID("ally", ally.id());
         saved.putUUID("capital", cap.getId().uuid());
-        saved.putUUID("seat", seat.getId().uuid());
         saved.putUUID("member", mem.getId().uuid());
-        saved.putUUID("fiefId", fiefId);
         saved.putLong("day", nextDay);
         saved.putInt("loyalty", afterDay.loyalty());
-        saved.putLong("localOwed", seatLocalOwed);
+        saved.putInt("vassalLoyalty", afterVc.loyalty());
+        saved.putBoolean("vassalTributeWithheld", afterVc.tributeWithheld());
         saved.putUUID("tributeId", dispatched.id());
         saved.putLong("tributeAmount", dispatched.amountDeniers());
         saved.putUUID("proposalId", proposalId);
@@ -525,131 +563,139 @@ public final class FeudalGameTests {
     }
 
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
-    public static void fiefLifecycleEnforcesRulesRetainsHalfTaxInSeatChestAndPenalizesRevocation(GameTestHelper h) {
+    public static void vassalLoyaltyFactorsDisobedienceHaltsTributeLogarithmicRiskAndChainUprising(GameTestHelper h) {
         ServerLevel level = h.getLevel();
         BlockPos base = nextOrigin(false);
-        Village capital = village(level, "millenaire:norman", "FiefCap", base, 4, true);
-        Village lowSeat = village(level, "millenaire:byzantines", "LowSeat", base.offset(120, 0, 0), 1, false);
-        Village seat = village(level, "millenaire:byzantines", "HighSeat", base.offset(150, 0, 0), 4, true);
-        Village near = village(level, "millenaire:byzantines", "NearAtt", base.offset(270, 0, 0), 4, false);
-        Village tooFar = village(level, "millenaire:byzantines", "FarAtt", base.offset(1000, 0, 0), 4, false);
+        Village suzCap = village(level, "millenaire:norman", "VassalLoySuz", base, 4, true);
+        Village vasACap = village(level, "millenaire:byzantines", "VassalLoyA", base.offset(900, 0, 0), 4, false);
+        Village vasBCap = village(level, "millenaire:norman", "VassalLoyB", base.offset(150, 0, 0), 4, false);
+        Village vasCCap = village(level, "millenaire:norman", "VassalLoyC", base.offset(-150, 0, 0), 4, false);
         try {
-            seedCoin(level, capital);
+            seedCoin(level, suzCap);
             KingdomSavedData data = new KingdomSavedData();
             FeudalSavedData feudal = new FeudalSavedData();
             FeudalConfig.Settings cfg = FeudalConfig.current();
-            var k = data.create("FiefLife " + UUID.randomUUID(), capital.getId().uuid());
-            data.attach(k.id(), lowSeat.getId().uuid());
-            data.attach(k.id(), seat.getId().uuid());
-            data.attach(k.id(), near.getId().uuid());
-            data.attach(k.id(), tooFar.getId().uuid());
-            data.startDay(5L, java.util.Map.of());
+            var suz = data.create("LoySuz " + UUID.randomUUID(), suzCap.getId().uuid());
+            var vasA = data.create("LoyVasA " + UUID.randomUUID(), vasACap.getId().uuid());
+            var vasB = data.create("LoyVasB " + UUID.randomUUID(), vasBCap.getId().uuid());
+            var vasC = data.create("LoyVasC " + UUID.randomUUID(), vasCCap.getId().uuid());
+            data.startDay(1L, java.util.Map.of());
 
-            assertRejected(h, () -> FiefService.createFief(level, data, feudal, k.id(),
-                    capital.getId().uuid(), "BadCap", List.of(), cfg), "Capital cannot be a fief seat");
-            assertRejected(h, () -> FiefService.createFief(level, data, feudal, k.id(),
-                    lowSeat.getId().uuid(), "BadLvl", List.of(), cfg), "Seat below level 3 must be refused");
-            assertRejected(h, () -> FiefService.createFief(level, data, feudal, k.id(),
-                    seat.getId().uuid(), "BadDist", List.of(tooFar.getId().uuid()), cfg),
-                    "Attached village over 600m away must be refused");
+            VassalContract cA = VassalService.establishVassalage(level, data, feudal, vasA.id(), suz.id(), 50, 45, cfg);
+            VassalContract cB = VassalService.establishVassalage(level, data, feudal, vasB.id(), suz.id(), 25, 40, cfg);
+            VassalContract cC = VassalService.establishVassalage(level, data, feudal, vasC.id(), suz.id(), 0, 80, cfg);
 
-            Fief fief = FiefService.createFief(level, data, feudal, k.id(),
-                    seat.getId().uuid(), "Byzantine March", List.of(near.getId().uuid()), cfg);
+            var bdA = VassalService.loyaltyBreakdown(level, data, feudal, cA, cfg);
+            var bdC = VassalService.loyaltyBreakdown(level, data, feudal, cC, cfg);
+            h.assertTrue(bdA.tributeDelta() == -4 && bdA.distancePenalty() > 0 && bdA.culturePenalty() > 0
+                            && bdA.tributeWithheld(),
+                    "High-tribute distant foreign vassal breakdown must reflect penalties and withholding: " + bdA);
+            h.assertTrue(bdC.tributeDelta() == 3 && bdC.sameCulture() && !bdC.tributeWithheld(),
+                    "Exempt same-culture vassal breakdown must show +3 tributeDelta and no withholding: " + bdC);
+            h.assertTrue(VassalService.dailyTributeWithheld(data, feudal, vasA.id(), 20L) == 0L,
+                    "Disobedient vassal (<50 loyalty) must withhold daily tribute");
 
-            // Both seat and attached are level 5 (20 deniers each) within 200m -> 50% crown (10) + 50% local (10).
-            long seatCrown = EconomyService.memberDailyIncome(level, data, feudal, k.id(), seat.getId().uuid());
-            long nearCrown = EconomyService.memberDailyIncome(level, data, feudal, k.id(), near.getId().uuid());
-            h.assertTrue(seatCrown == 10L && nearCrown == 10L,
-                    "Fief members must send 50% (10 deniers each) to crown, got " + seatCrown + " / " + nearCrown);
+            h.assertTrue(VassalService.runDay(level, data, feudal, 2L, AutonomySupport.no(), cfg), "Vassal day 2 runs");
+            h.assertTrue(feudal.activeTributeForVassal(vasA.id()) == null
+                            && feudal.activeTributeForVassal(vasB.id()) == null,
+                    "Withholding vassals (<50 loyalty) must not dispatch tribute caravans");
 
-            // Deliver local share physically to loaded seat chest (20 deniers total).
-            h.assertTrue(FiefService.runDay(level, data, feudal, 6L, cfg), "Fief tax day runs");
-            int seatCoins = countDeniers(level, seat);
-            h.assertTrue(seatCoins == 20 && feudal.localOwed(seat.getId().uuid()) == 0L,
-                    "Loaded fief seat chest must receive 20 local deniers, got coins=" + seatCoins
-                            + " owed=" + feudal.localOwed(seat.getId().uuid()));
+            double p25 = VassalService.rebellionProbability(25, cfg);
+            double p24 = VassalService.rebellionProbability(24, cfg);
+            double p15 = VassalService.rebellionProbability(15, cfg);
+            double p5 = VassalService.rebellionProbability(5, cfg);
+            double p0 = VassalService.rebellionProbability(0, cfg);
+            h.assertTrue(p25 == 0.0 && p24 > 0.0 && p5 > p15 && p15 > p24 && p0 == 1.0,
+                    "Logarithmic rebellion probability must be 0 at 25, strictly increasing below 25, and 1.0 at 0");
 
-            // Unloaded/unavailable local tax stays in localOwed and delivers on retry.
-            feudal.addLocalOwed(seat.getId().uuid(), 12L);
-            h.assertTrue(feudal.localOwed(seat.getId().uuid()) == 12L, "Local owed tracks pending deniers");
-            h.assertTrue(FiefService.deliverToVillage(level, feudal, seat.getId().uuid()) == 12L
-                            && countDeniers(level, seat) == 32
-                            && feudal.localOwed(seat.getId().uuid()) == 0L,
-                    "Pending local owed deniers must deliver cleanly once storage is available");
+            // Domino chain uprising: vasA at 0% rebels (even with random=no()), pulling vasB (<50) while vasC (80) stays loyal.
+            VassalContract curA = feudal.vassalContract(vasA.id());
+            VassalContract curB = feudal.vassalContract(vasB.id());
+            VassalContract curC = feudal.vassalContract(vasC.id());
+            feudal.putVassalContract(new VassalContract(curA.vassalKingdomId(), curA.suzerainKingdomId(),
+                    curA.tributePercent(), curA.startDay(), curA.lastTributeDay(), 0, true));
+            feudal.putVassalContract(new VassalContract(curB.vassalKingdomId(), curB.suzerainKingdomId(),
+                    curB.tributePercent(), curB.startDay(), curB.lastTributeDay(), 40, true));
+            feudal.putVassalContract(new VassalContract(curC.vassalKingdomId(), curC.suzerainKingdomId(),
+                    curC.tributePercent(), curC.startDay(), curC.lastTributeDay(), 80, false));
 
-            var seatBd = LoyaltyService.breakdown(level, data, feudal, k.id(), seat.getId().uuid(), 6L, cfg);
-            h.assertTrue(seatBd.fiefAutonomyBonus() == cfg.fiefSeatAutonomyBonus(),
-                    "Fief seat must receive +2 fiefAutonomyBonus in LoyaltyBreakdown");
-
-            int seatBefore = LoyaltyService.effectiveState(data, feudal, k.id(), seat.getId().uuid(), cfg).loyalty();
-            int nearBefore = LoyaltyService.effectiveState(data, feudal, k.id(), near.getId().uuid(), cfg).loyalty();
-            FiefService.revokeFief(level, data, feudal, k.id(), fief.id(), cfg);
-            h.assertTrue(feudal.fief(fief.id()) == null
-                            && LoyaltyService.effectiveState(data, feudal, k.id(), seat.getId().uuid(), cfg).loyalty()
-                                    == seatBefore - cfg.fiefRevokeLoyaltyPenalty()
-                            && LoyaltyService.effectiveState(data, feudal, k.id(), near.getId().uuid(), cfg).loyalty()
-                                    == nearBefore - cfg.fiefRevokeLoyaltyPenalty() / 2,
-                    "Revoking fief must apply -20 penalty to seat and -10 to attached villages");
+            h.assertTrue(VassalService.runDay(level, data, feudal, 3L, AutonomySupport.no(), cfg), "Vassal day 3 runs");
+            var warA = data.activeWarBetween(suz.id(), vasA.id());
+            var warB = data.activeWarBetween(suz.id(), vasB.id());
+            h.assertTrue(warA != null && feudal.isIndependenceWar(warA.id()) && feudal.vassalContract(vasA.id()) == null,
+                    "Zero-loyalty vassal A must deterministically trigger an Independence War");
+            h.assertTrue(warB != null && feudal.isIndependenceWar(warB.id()) && feudal.vassalContract(vasB.id()) == null,
+                    "Disloyal sibling vassal B (<50) must join the domino chain uprising");
+            h.assertTrue(feudal.vassalContract(vasC.id()) != null && data.activeWarBetween(suz.id(), vasC.id()) == null,
+                    "Loyal vassal C (>=50) must remain bound and not join the uprising");
             h.succeed();
         } finally {
-            remove(level, capital, lowSeat, seat, near, tooFar);
+            remove(level, suzCap, vasACap, vasBCap, vasCCap);
         }
     }
 
     @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
-    public static void zeroLoyaltyFiefSeatSecedesEntireFiefAsSingleBlockWithCrownClaimAndChronicle(GameTestHelper h) {
+    public static void zeroLoyaltyTriggersChainVillageRebellionForAllVillagesBelowTwentyFive(GameTestHelper h) {
         ServerLevel level = h.getLevel();
         BlockPos base = nextOrigin(false);
-        Village capital = village(level, "millenaire:norman", "SecedeParent", base, 4, true);
-        Village seat = village(level, "millenaire:byzantines", "SecedeSeat", base.offset(900, 0, 0), 4, false);
-        Village att1 = village(level, "millenaire:byzantines", "SecedeAtt1", base.offset(1020, 0, 0), 2, false);
-        Village att2 = village(level, "millenaire:byzantines", "SecedeAtt2", base.offset(900, 0, 140), 2, false);
+        Village capital = village(level, "millenaire:norman", "ChainParent", base, 4, true);
+        Village triggerRebel = village(level, "millenaire:byzantines", "ChainTrigger", base.offset(900, 0, 0), 3, false);
+        Village chainRebel = village(level, "millenaire:byzantines", "ChainFollow", base.offset(1040, 0, 0), 1, false);
+        Village loyalNear = village(level, "millenaire:byzantines", "ChainLoyal", base.offset(900, 0, 140), 1, false);
+        Village otherCultureRebel = village(level, "millenaire:seljuk", "ChainSeljuk", base.offset(-900, 0, 0), 2, false);
         try {
             seedCoin(level, capital);
             KingdomSavedData data = KingdomSavedData.get(level);
             FeudalSavedData feudal = new FeudalSavedData();
             FeudalConfig.Settings cfg = FeudalConfig.current();
-            var k = data.create("ParentSecede " + UUID.randomUUID(), capital.getId().uuid());
-            data.attach(k.id(), seat.getId().uuid());
-            data.attach(k.id(), att1.getId().uuid());
-            data.attach(k.id(), att2.getId().uuid());
+            var k = data.create("ParentChain " + UUID.randomUUID(), capital.getId().uuid());
+            data.attach(k.id(), triggerRebel.getId().uuid());
+            data.attach(k.id(), chainRebel.getId().uuid());
+            data.attach(k.id(), loyalNear.getId().uuid());
+            data.attach(k.id(), otherCultureRebel.getId().uuid());
 
             long day = Math.max(0L, data.day()) + 1L;
-            Fief fief = FiefService.createFief(level, data, feudal, k.id(), seat.getId().uuid(),
-                    "Rebellious March", List.of(att1.getId().uuid(), att2.getId().uuid()), cfg);
-            feudal.putVillageState(new VillageLoyaltyState(seat.getId().uuid(), k.id(), 0, 0, -1L, -1L, fief.id()));
-            feudal.putVillageState(new VillageLoyaltyState(att1.getId().uuid(), k.id(), 80, 0, -1L, -1L, fief.id()));
-            feudal.putVillageState(new VillageLoyaltyState(att2.getId().uuid(), k.id(), 80, 0, -1L, -1L, fief.id()));
+            feudal.putVillageState(new VillageLoyaltyState(triggerRebel.getId().uuid(), k.id(), 0, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(chainRebel.getId().uuid(), k.id(), 20, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(loyalNear.getId().uuid(), k.id(), 30, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(otherCultureRebel.getId().uuid(), k.id(), 15, 0, -1L, -1L));
 
             var outcomes = SecessionService.stepDay(level, data, feudal, day, cfg);
             h.assertTrue(outcomes.size() == 1 && !outcomes.getFirst().realmShattered()
-                            && outcomes.getFirst().createdKingdoms().size() == 1,
-                    "Zero-loyalty fief seat must trigger exactly one block secession");
-            var breakaway = outcomes.getFirst().createdKingdoms().getFirst();
-            h.assertTrue(breakaway.capital().equals(seat.getId().uuid())
-                            && data.members(breakaway.id()).equals(
-                                    Set.of(seat.getId().uuid(), att1.getId().uuid(), att2.getId().uuid()))
-                            && data.members(k.id()).equals(Set.of(capital.getId().uuid()))
-                            && feudal.fief(fief.id()) == null,
-                    "Entire fief (seat + both loyal attached villages) must secede together and dissolve the fief");
-            CrownClaim claim = feudal.activeClaim(k.id(), breakaway.id(), day);
-            h.assertTrue(claim != null && claim.expiresDay() == day + cfg.crownClaimDurationDays()
-                            && "FIEF_SECESSION".equals(claim.reason()),
-                    "Parent kingdom must gain a 45-day FIEF_SECESSION crown claim");
+                            && outcomes.getFirst().createdKingdoms().size() == 2,
+                    "Zero-loyalty village must chain all <25 villages grouped by culture and proximity into 2 realms");
+            var created = outcomes.getFirst().createdKingdoms();
+            var byzRealm = created.stream().filter(r -> r.capital().equals(triggerRebel.getId().uuid()))
+                    .findFirst().orElse(null);
+            var selRealm = created.stream().filter(r -> r.capital().equals(otherCultureRebel.getId().uuid()))
+                    .findFirst().orElse(null);
+            h.assertTrue(byzRealm != null
+                            && data.members(byzRealm.id()).equals(
+                                    Set.of(triggerRebel.getId().uuid(), chainRebel.getId().uuid()))
+                            && selRealm != null
+                            && data.members(selRealm.id()).equals(Set.of(otherCultureRebel.getId().uuid()))
+                            && data.members(k.id()).equals(Set.of(capital.getId().uuid(), loyalNear.getId().uuid())),
+                    "Byzantine <25 cluster must rebel together, Seljuk <25 separately, and 30-loyalty village must stay");
+            for (var breakaway : created) {
+                CrownClaim claim = feudal.activeClaim(k.id(), breakaway.id(), day);
+                h.assertTrue(claim != null && claim.expiresDay() == day + cfg.crownClaimDurationDays()
+                                && "REGIONAL_SECESSION".equals(claim.reason()),
+                        "Parent kingdom must gain a 45-day REGIONAL_SECESSION crown claim on " + breakaway.name());
+            }
 
             var foundings = HistoryHooks.store(level).query(
-                    new HistoryStore.Query(breakaway.id(), HistoryEvent.Kind.FOUNDING, 0, Long.MAX_VALUE, null, 4));
+                    new HistoryStore.Query(byzRealm.id(), HistoryEvent.Kind.FOUNDING, 0, Long.MAX_VALUE, null, 4));
             h.assertTrue(!foundings.events().isEmpty(), "Secession must write a Chronicle FOUNDING event");
             HistoryEvent ev = foundings.events().getFirst();
             h.assertTrue(ev.realms().size() == 2 && "SECESSION".equals(ev.reason()) && "SECEDED".equals(ev.outcome()),
                     "Chronicle secession event must record both realms with SECESSION/SECEDED metadata");
-            var en = ChronicleNarrator.render(ev, breakaway.id(), "en_us");
-            var tr = ChronicleNarrator.render(ev, breakaway.id(), "tr_tr");
+            var en = ChronicleNarrator.render(ev, byzRealm.id(), "en_us");
+            var tr = ChronicleNarrator.render(ev, byzRealm.id(), "tr_tr");
             h.assertTrue(!en.prose().isBlank() && !tr.prose().isBlank(),
                     "ChronicleNarrator must render secession event in en_us and tr_tr");
             h.succeed();
         } finally {
-            remove(level, capital, seat, att1, att2);
+            remove(level, capital, triggerRebel, chainRebel, loyalNear, otherCultureRebel);
         }
     }
 
@@ -672,9 +718,9 @@ public final class FeudalGameTests {
             data.attach(k.id(), weakRebel.getId().uuid());
             data.attach(k.id(), strongRebel.getId().uuid());
 
-            feudal.putVillageState(new VillageLoyaltyState(loyal.getId().uuid(), k.id(), 80, 0, -1L, -1L, null));
-            feudal.putVillageState(new VillageLoyaltyState(weakRebel.getId().uuid(), k.id(), 0, 0, -1L, -1L, null));
-            feudal.putVillageState(new VillageLoyaltyState(strongRebel.getId().uuid(), k.id(), 0, 0, -1L, -1L, null));
+            feudal.putVillageState(new VillageLoyaltyState(loyal.getId().uuid(), k.id(), 80, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(weakRebel.getId().uuid(), k.id(), 0, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(strongRebel.getId().uuid(), k.id(), 0, 0, -1L, -1L));
 
             var outcomes = SecessionService.stepDay(level, data, feudal, 10L, cfg);
             h.assertTrue(outcomes.size() == 1 && outcomes.getFirst().createdKingdoms().size() == 1,
@@ -703,6 +749,7 @@ public final class FeudalGameTests {
         Village sel1 = village(level, "millenaire:seljuk", "EmpSel1", base.offset(-800, 0, 0), 4, false);
         Village sel2 = village(level, "millenaire:seljuk", "EmpSel2", base.offset(-900, 0, -60), 2, false);
         Village farNorm = village(level, "millenaire:norman", "EmpFarNorm", base.offset(0, 0, 950), 3, false);
+        Village vasCap = village(level, "millenaire:norman", "EmpVasCap", base.offset(0, 0, -700), 4, false);
         boolean oldPublic = AtlasConfig.PUBLIC.get();
         try {
             AtlasConfig.PUBLIC.set(true);
@@ -712,51 +759,51 @@ public final class FeudalGameTests {
             var emp = data.create("Empire " + UUID.randomUUID(), capital.getId().uuid());
             for (Village v : List.of(inner, byz1, byz2, sel1, sel2, farNorm))
                 data.attach(emp.id(), v.getId().uuid());
+            var ruler = new Stage5Support.TestPlayer(level, "EmpRuler");
+            data.claimRule(emp.id(), ruler.getUUID(), "EmpRuler", level.getGameTime());
+            var vas = data.create("EmpVas " + UUID.randomUUID(), vasCap.getId().uuid());
+            VassalService.establishVassalage(level, data, feudal, vas.id(), emp.id(), 25, cfg);
 
             long day = Math.max(0L, data.day());
             // Capital chest is empty + 0 owed -> bankrupt. Recent raid defeats on 2 members + average loyalty <= 25.
-            feudal.putVillageState(new VillageLoyaltyState(inner.getId().uuid(), emp.id(), 45, 60, -1L, -1L, null));
-            feudal.putVillageState(new VillageLoyaltyState(byz1.getId().uuid(), emp.id(), 15, 0, -1L, day, null));
-            feudal.putVillageState(new VillageLoyaltyState(byz2.getId().uuid(), emp.id(), 15, 0, -1L, -1L, null));
-            feudal.putVillageState(new VillageLoyaltyState(sel1.getId().uuid(), emp.id(), 15, 0, -1L, day, null));
-            feudal.putVillageState(new VillageLoyaltyState(sel2.getId().uuid(), emp.id(), 15, 0, -1L, -1L, null));
-            feudal.putVillageState(new VillageLoyaltyState(farNorm.getId().uuid(), emp.id(), 20, 60, -1L, -1L, null));
+            feudal.putVillageState(new VillageLoyaltyState(inner.getId().uuid(), emp.id(), 45, 60, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(byz1.getId().uuid(), emp.id(), 15, 0, -1L, day));
+            feudal.putVillageState(new VillageLoyaltyState(byz2.getId().uuid(), emp.id(), 15, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(sel1.getId().uuid(), emp.id(), 15, 0, -1L, day));
+            feudal.putVillageState(new VillageLoyaltyState(sel2.getId().uuid(), emp.id(), 15, 0, -1L, -1L));
+            feudal.putVillageState(new VillageLoyaltyState(farNorm.getId().uuid(), emp.id(), 20, 60, -1L, -1L));
 
             int loadedBefore = level.getChunkSource().getLoadedChunksCount();
             var outcomes = SecessionService.stepDay(level, data, feudal, day, cfg);
             h.assertTrue(outcomes.size() == 1 && outcomes.getFirst().realmShattered(),
-                    "Bankrupt defeated empire with widespread low loyalty must shatter");
+                    "Bankrupt defeated empire with widespread low loyalty must collapse completely");
             var created = outcomes.getFirst().createdKingdoms();
-            int totalRealms = 1 + created.size();
-            h.assertTrue(totalRealms >= 2 && totalRealms <= 4,
-                    "Realm shattering must yield 2 to 4 total petty kingdoms, got " + totalRealms);
-            for (var r : created) {
-                CrownClaim claim = feudal.activeClaim(emp.id(), r.id(), day);
-                h.assertTrue(claim != null && "REALM_SHATTERING".equals(claim.reason())
-                                && claim.expiresDay() == day + cfg.crownClaimDurationDays(),
-                        "Each shattered realm must carry a 45-day REALM_SHATTERING crown claim");
-            }
+            h.assertTrue(created.size() >= 2 && created.size() <= 3,
+                    "Total imperial collapse must yield 2 to 3 breakaway realms, got " + created.size());
+            var afterEmp = data.kingdom(emp.id());
+            h.assertTrue(afterEmp != null && afterEmp.fallen() && !afterEmp.active()
+                            && KingdomSavedData.INTERNAL_COLLAPSE.equals(afterEmp.fallenInWar())
+                            && data.ruler(emp.id()) == null
+                            && data.owner(capital.getId().uuid()) == null
+                            && feudal.vassalContract(vas.id()) == null,
+                    "Collapsed empire must be marked fallen(INTERNAL_COLLAPSE), clear ruler, free capital and vassals");
+            var collapses = HistoryHooks.store(level).query(
+                    new HistoryStore.Query(emp.id(), HistoryEvent.Kind.COLLAPSE, 0, Long.MAX_VALUE, null, 4));
+            h.assertTrue(collapses.events().stream().anyMatch(ev -> "INTERNAL_COLLAPSE".equals(ev.reason())),
+                    "Chronicle must record COLLAPSE event with INTERNAL_COLLAPSE reason");
 
             var observer = new Stage5Support.TestPlayer(level, "AtlasObserver");
-            var atlasReq = new ChronicleRequestPayload(UUID.randomUUID(), 1, "ATLAS", Optional.empty(), "", 0,
-                    Long.MAX_VALUE, Optional.empty(), "", Optional.empty(), Optional.empty());
-            var atlasView = AtlasViews.build(observer, atlasReq);
-            h.assertTrue(atlasView.getList("claims", 10).size() >= created.size(),
-                    "AtlasViews.build must expose active crown claims");
             var infoReq = new ChronicleRequestPayload(UUID.randomUUID(), 1, "INFO", Optional.of(emp.id()), "", 0,
                     Long.MAX_VALUE, Optional.empty(), "", Optional.empty(), Optional.empty());
             var infoView = AtlasViews.build(observer, infoReq).getCompound("info");
-            h.assertTrue(infoView.getList("claims", 10).size() == created.size() && infoView.contains("fiefCount"),
-                    "AtlasViews.info must expose fiefCount and crown claims for the shattered parent kingdom");
+            h.assertTrue(infoView.getBoolean("fallen"),
+                    "AtlasViews.info must report fallen=true for the collapsed empire");
             h.assertTrue(level.getChunkSource().getLoadedChunksCount() == loadedBefore,
-                    "Realm shattering and AtlasViews must not force-load any chunks");
-
-            for (var r : created)
-                feudal.removeClaim(emp.id(), r.id());
+                    "Realm collapse and AtlasViews must not force-load any chunks");
             h.succeed();
         } finally {
             AtlasConfig.PUBLIC.set(oldPublic);
-            remove(level, capital, inner, byz1, byz2, sel1, sel2, farNorm);
+            remove(level, capital, inner, byz1, byz2, sel1, sel2, farNorm, vasCap);
         }
     }
 
@@ -1009,26 +1056,42 @@ public final class FeudalGameTests {
                     level, data, feudal, enemy1.id(), vas.id(), level.getGameTime(), cfg),
                     "Active truce with suzerain must shield vassal from war declaration");
 
-            // Free suzerain intercepts external declaration against vassal.
-            var intercepted = VassalService.declareExternalWarWithFeudalRules(
+            // Case A: Attacking vassal brings suzerain into concurrent war even when already engaged elsewhere.
+            var primary1 = VassalService.declareExternalWarWithFeudalRules(
                     level, data, feudal, enemy2.id(), vas.id(), level.getGameTime(), cfg);
-            h.assertTrue(intercepted.attackerKingdom().equals(enemy2.id())
-                            && intercepted.defenderKingdom().equals(suz.id())
+            h.assertTrue(primary1.attackerKingdom().equals(enemy2.id())
+                            && primary1.defenderKingdom().equals(vas.id())
+                            && data.activeWarBetween(suz.id(), enemy2.id()) != null
                             && feudal.vassalContract(vas.id()) != null,
-                    "Free suzerain must intercept external war against vassal while keeping vassal contract");
+                    "Attacking vassal must open primary war on vassal and bring suzerain into concurrent war");
 
-            // Busy suzerain cannot intervene -> breach of protection dissolves contract and targets vassal directly.
             Village enemy3Cap = village(level, "millenaire:japanese", "DefEnemy3Cap", base.offset(1500, 0, 0), 4, false);
+            Village vasDisCap = village(level, "millenaire:byzantines", "DefVasDisCap", base.offset(-300, 0, 0), 4, false);
+            Village enemy4Cap = village(level, "millenaire:norman", "DefEnemy4Cap", base.offset(-700, 0, 0), 4, false);
             try {
                 var enemy3 = data.create("DefE3 " + UUID.randomUUID(), enemy3Cap.getId().uuid());
-                var directWar = VassalService.declareExternalWarWithFeudalRules(
+                var primary2 = VassalService.declareExternalWarWithFeudalRules(
                         level, data, feudal, enemy3.id(), vas.id(), level.getGameTime(), cfg);
-                h.assertTrue(directWar.attackerKingdom().equals(enemy3.id())
-                                && directWar.defenderKingdom().equals(vas.id())
-                                && feudal.vassalContract(vas.id()) == null,
-                        "Busy suzerain breach must dissolve vassal contract and place war directly on vassal");
+                h.assertTrue(primary2.attackerKingdom().equals(enemy3.id())
+                                && primary2.defenderKingdom().equals(vas.id())
+                                && data.activeWarBetween(suz.id(), enemy3.id()) != null
+                                && feudal.vassalContract(vas.id()) != null,
+                        "Already-engaged suzerain must still enter a second concurrent war keeping contract intact");
+
+                // Case B: Attacking suzerain pulls loyal vassal (>=50) into concurrent war, skipping disloyal (<50).
+                var vasDis = data.create("DefVasDis " + UUID.randomUUID(), vasDisCap.getId().uuid());
+                var enemy4 = data.create("DefE4 " + UUID.randomUUID(), enemy4Cap.getId().uuid());
+                VassalService.establishVassalage(level, data, feudal, vasDis.id(), suz.id(), 25, 40, cfg);
+
+                var onSuz = VassalService.declareExternalWarWithFeudalRules(
+                        level, data, feudal, enemy4.id(), suz.id(), level.getGameTime(), cfg);
+                h.assertTrue(onSuz.attackerKingdom().equals(enemy4.id())
+                                && onSuz.defenderKingdom().equals(suz.id())
+                                && data.activeWarBetween(vas.id(), enemy4.id()) != null
+                                && data.activeWarBetween(vasDis.id(), enemy4.id()) == null,
+                        "Attacking suzerain must pull loyal vassal (>=50) into concurrent war and skip disloyal (<50)");
             } finally {
-                remove(level, enemy3Cap);
+                remove(level, enemy3Cap, vasDisCap, enemy4Cap);
             }
             h.succeed();
         } finally {
@@ -1179,32 +1242,22 @@ public final class FeudalGameTests {
                     level, data, feudal, a.id(), van.id(), level.getGameTime(), cfg),
                     "Defensive pact must block direct war declaration between allies");
 
-            // Stronger free ally (vanguardCap has 2 raiders) intercepts external war declaration.
-            var intercepted = VassalService.declareExternalWarWithFeudalRules(
-                    level, data, feudal, att1.id(), a.id(), level.getGameTime(), cfg);
-            h.assertTrue(intercepted.attackerKingdom().equals(att1.id())
-                            && intercepted.defenderKingdom().equals(van.id()),
-                    "Stronger defensive pact ally must intercept as vanguard defender");
-
-            // Equal-strength ally (peer) does not intercept; instead condemns attacker (-30), gets claim, and pays 20% subsidy.
+            // Sign second pact so both van and peer protect a; put van in another active war first.
             var peerOut = FeudalDiplomacyService.proposeDefensivePact(level, data, feudal, a.id(), peer.id(), true, cfg);
             h.assertTrue(peerOut.resolution() == FeudalDiplomacyService.Resolution.EXECUTED,
                     "Second defensive pact within limit (2) must execute");
-            data.peace(intercepted.id(), KingdomSavedData.RULER_PEACE_REASON, 10);
-            feudal.removePact(a.id(), van.id());
+            data.declareWar(van.id(), att2.id(), level.getGameTime());
 
-            int relBefore = peerCap.getRelation(att2Cap.getId());
+            int relBefore = peerCap.getRelation(att1Cap.getId());
             var directWar = VassalService.declareExternalWarWithFeudalRules(
-                    level, data, feudal, att2.id(), a.id(), level.getGameTime(), cfg);
-            h.assertTrue(directWar.defenderKingdom().equals(a.id())
-                            && peerCap.getRelation(att2Cap.getId()) == relBefore - 30
-                            && feudal.activeClaim(att2.id(), peer.id(), 2L) == null
-                            && feudal.activeClaim(peer.id(), att2.id(), 2L) != null,
-                    "Non-vanguard pact ally must condemn attacker (-30) and gain a DEFENSIVE_PACT_ALLY claim");
-            long grossPeer = EconomyService.grossDailyIncome(level, data, feudal, peer.id());
-            long netPeer = EconomyService.dailyIncome(level, data, feudal, peer.id());
-            h.assertTrue(grossPeer == 20L && netPeer == 16L,
-                    "Peaceful ally of a defending pact partner must send 20% subsidy (20 -> 16), got " + netPeer);
+                    level, data, feudal, att1.id(), a.id(), level.getGameTime(), cfg);
+            h.assertTrue(directWar.attackerKingdom().equals(att1.id())
+                            && directWar.defenderKingdom().equals(a.id())
+                            && data.activeWarBetween(van.id(), att1.id()) != null
+                            && data.activeWarBetween(peer.id(), att1.id()) != null
+                            && peerCap.getRelation(att1Cap.getId()) == relBefore - 30
+                            && feudal.activeClaim(peer.id(), att1.id(), 2L) != null,
+                    "All active pact allies must enter concurrent wars (even if engaged elsewhere), apply -30 relation, and gain claim");
 
             // Breaking pact imposes -25 relation and 5-day truce.
             int allyRelBeforeBreak = aCap.getRelation(peerCap.getId());

@@ -103,31 +103,6 @@ public final class KingdomCommands {
                                 .then(PoliticalArguments.villageArgument("village")
                                         .executes(c -> run(c, p -> feudalRelief(p,
                                                 PoliticalArguments.village(c, "village"))))))
-                        .then(Commands.literal("fief")
-                                .then(Commands.literal("create")
-                                        .then(PoliticalArguments.villageArgument("seat")
-                                                .executes(c -> run(c, p -> feudalFiefCreate(p,
-                                                        PoliticalArguments.village(c, "seat"), "")))
-                                                .then(Commands.argument("name", StringArgumentType.greedyString())
-                                                        .executes(c -> run(c, p -> feudalFiefCreate(p,
-                                                                PoliticalArguments.village(c, "seat"),
-                                                                StringArgumentType.getString(c, "name")))))))
-                                .then(Commands.literal("attach")
-                                        .then(PoliticalArguments.villageArgument("seat")
-                                                .then(PoliticalArguments.villageArgument("village")
-                                                        .executes(c -> run(c, p -> feudalFiefAttach(p,
-                                                                PoliticalArguments.village(c, "seat"),
-                                                                PoliticalArguments.village(c, "village")))))))
-                                .then(Commands.literal("detach")
-                                        .then(PoliticalArguments.villageArgument("seat")
-                                                .then(PoliticalArguments.villageArgument("village")
-                                                        .executes(c -> run(c, p -> feudalFiefDetach(p,
-                                                                PoliticalArguments.village(c, "seat"),
-                                                                PoliticalArguments.village(c, "village")))))))
-                                .then(Commands.literal("revoke")
-                                        .then(PoliticalArguments.villageArgument("seat")
-                                                .executes(c -> run(c, p -> feudalFiefRevoke(p,
-                                                        PoliticalArguments.village(c, "seat")))))))
                         .then(Commands.literal("pact")
                                 .then(Commands.literal("propose")
                                         .then(target().executes(c -> run(c, p -> feudalPactPropose(p,
@@ -136,6 +111,26 @@ public final class KingdomCommands {
                                         .then(target().executes(c -> run(c, p -> feudalPactBreak(p,
                                                 StringArgumentType.getString(c, "target")))))))
                         .then(Commands.literal("vassal")
+                                .then(Commands.literal("create")
+                                        .then(PoliticalArguments.villageArgument("village")
+                                                .executes(c -> run(c, p -> feudalVassalCreate(p,
+                                                        PoliticalArguments.village(c, "village"), "")))
+                                                .then(Commands.argument("name", StringArgumentType.greedyString())
+                                                        .executes(c -> run(c, p -> feudalVassalCreate(p,
+                                                                PoliticalArguments.village(c, "village"),
+                                                                StringArgumentType.getString(c, "name")))))))
+                                .then(Commands.literal("transfer")
+                                        .then(targetToken()
+                                                .then(PoliticalArguments.villageArgument("village")
+                                                        .executes(c -> run(c, p -> feudalVassalTransfer(p,
+                                                                StringArgumentType.getString(c, "target"),
+                                                                PoliticalArguments.village(c, "village")))))))
+                                .then(Commands.literal("tribute")
+                                        .then(targetToken()
+                                                .then(Commands.argument("percent", IntegerArgumentType.integer(0, 50))
+                                                        .executes(c -> run(c, p -> feudalVassalTribute(p,
+                                                                StringArgumentType.getString(c, "target"),
+                                                                IntegerArgumentType.getInteger(c, "percent")))))))
                                 .then(Commands.literal("offer")
                                         .then(target().executes(c -> run(c, p -> feudalVassalOffer(p,
                                                 StringArgumentType.getString(c, "target"))))))
@@ -227,7 +222,6 @@ public final class KingdomCommands {
         var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
         var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
         long day = Math.max(0L, data.day());
-        int fiefCount = feudal.fiefsForKingdom(ruled.id()).size();
         int vassalCount = (int) feudal.vassalsOf(ruled.id()).stream()
                 .filter(vc -> com.millenairekingdoms.feudal.VassalService.activeContract(
                         data, feudal, vc.vassalKingdomId()) != null)
@@ -243,7 +237,7 @@ public final class KingdomCommands {
                 minLoyalty = l;
         }
         reply(p, Component.translatable("millenairekingdoms.commands.feudal.status_summary",
-                ruled.name(), fiefCount, vassalCount, pactCount, minLoyalty));
+                ruled.name(), 0, vassalCount, pactCount, minLoyalty));
         var contract = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, ruled.id());
         if (contract != null) {
             reply(p, Component.translatable("millenairekingdoms.commands.feudal.status_suzerain",
@@ -267,61 +261,39 @@ public final class KingdomCommands {
                 villageName(p, villageId), cfg.taxReliefDurationDays()));
     }
 
-    private static void feudalFiefCreate(ServerPlayer p, java.util.UUID seatId, String name) {
+    private static void feudalVassalCreate(ServerPlayer p, java.util.UUID villageId, String name) {
         var level = p.serverLevel();
         var data = KingdomSavedData.get(level);
         var ruled = PoliticsService.ruledKingdom(p);
-        var fief = com.millenairekingdoms.feudal.FiefService.createFief(
+        var vassal = com.millenairekingdoms.feudal.VassalService.createVassalFromVillage(
                 level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
-                ruled.id(), seatId, name, java.util.List.of(), com.millenairekingdoms.feudal.FeudalConfig.current());
-        reply(p, Component.translatable("millenairekingdoms.gui.msg.feudal_fief_created", fief.name()));
+                ruled.id(), villageId, name, null, com.millenairekingdoms.feudal.FeudalConfig.current());
+        reply(p, Component.translatableWithFallback("millenairekingdoms.gui.msg.feudal_vassal_created",
+                "Founded vassal kingdom %s.", vassal.name()));
     }
 
-    private static void feudalFiefAttach(ServerPlayer p, java.util.UUID seatId, java.util.UUID villageId) {
+    private static void feudalVassalTransfer(ServerPlayer p, String targetText, java.util.UUID villageId) {
         var level = p.serverLevel();
         var data = KingdomSavedData.get(level);
         var ruled = PoliticsService.ruledKingdom(p);
-        var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-        var fief = requireFiefBySeat(feudal, ruled.id(), seatId);
-        var updated = com.millenairekingdoms.feudal.FiefService.attachVillage(
-                level, data, feudal, ruled.id(), fief.id(), villageId,
-                com.millenairekingdoms.feudal.FeudalConfig.current());
-        reply(p, Component.translatable("millenairekingdoms.gui.msg.feudal_fief_attached",
-                villageName(p, villageId), updated.name()));
+        var target = resolveKingdomByNameOrUuid(data, targetText);
+        com.millenairekingdoms.feudal.VassalService.transferVillageToVassal(
+                level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                ruled.id(), target.id(), villageId, com.millenairekingdoms.feudal.FeudalConfig.current());
+        reply(p, Component.translatableWithFallback("millenairekingdoms.gui.msg.feudal_vassal_transferred",
+                "Transferred %s to %s.", villageName(p, villageId), target.name()));
     }
 
-    private static void feudalFiefDetach(ServerPlayer p, java.util.UUID seatId, java.util.UUID villageId) {
+    private static void feudalVassalTribute(ServerPlayer p, String targetText, int percent) {
         var level = p.serverLevel();
         var data = KingdomSavedData.get(level);
         var ruled = PoliticsService.ruledKingdom(p);
-        var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-        var fief = requireFiefBySeat(feudal, ruled.id(), seatId);
-        var updated = com.millenairekingdoms.feudal.FiefService.detachVillage(
-                level, data, feudal, ruled.id(), fief.id(), villageId,
-                com.millenairekingdoms.feudal.FeudalConfig.current());
-        reply(p, Component.translatable("millenairekingdoms.gui.msg.feudal_fief_detached",
-                villageName(p, villageId), updated.name()));
-    }
-
-    private static void feudalFiefRevoke(ServerPlayer p, java.util.UUID seatId) {
-        var level = p.serverLevel();
-        var data = KingdomSavedData.get(level);
-        var ruled = PoliticsService.ruledKingdom(p);
-        var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-        var fief = requireFiefBySeat(feudal, ruled.id(), seatId);
-        com.millenairekingdoms.feudal.FiefService.revokeFief(
-                level, data, feudal, ruled.id(), fief.id(), com.millenairekingdoms.feudal.FeudalConfig.current());
-        reply(p, Component.translatable("millenairekingdoms.gui.msg.feudal_fief_revoked", fief.name()));
-    }
-
-    private static com.millenairekingdoms.feudal.FeudalSavedData.Fief requireFiefBySeat(
-            com.millenairekingdoms.feudal.FeudalSavedData feudal, java.util.UUID kingdomId, java.util.UUID seatId) {
-        for (var f : feudal.fiefsForKingdom(kingdomId)) {
-            if (f.seatVillageId().equals(seatId))
-                return f;
-        }
-        throw new com.millenairekingdoms.util.KingdomException(
-                "millenairekingdoms.feudal.fief_missing", "The selected regional fief does not belong to this kingdom.");
+        var target = resolveKingdomByNameOrUuid(data, targetText);
+        com.millenairekingdoms.feudal.VassalService.setTributeRate(
+                level, data, com.millenairekingdoms.feudal.FeudalSavedData.get(level),
+                ruled.id(), target.id(), percent, com.millenairekingdoms.feudal.FeudalConfig.current());
+        reply(p, Component.translatableWithFallback("millenairekingdoms.gui.msg.feudal_vassal_tribute_updated",
+                "Set tribute rate for %s to %s%%.", target.name(), percent));
     }
 
     private static void feudalPactPropose(ServerPlayer p, String targetText) {
@@ -416,6 +388,17 @@ public final class KingdomCommands {
     private static String villageName(ServerPlayer p, java.util.UUID id) {
         var v = PoliticsService.village(p.serverLevel(), id);
         return v == null ? id.toString() : PoliticsService.name(v);
+    }
+    private static RequiredArgumentBuilder<CommandSourceStack, String> targetToken() {
+        return Commands.argument("target", StringArgumentType.string())
+                .suggests(
+                        (context, builder)
+                                -> SharedSuggestionProvider.suggest(KingdomSavedData.get(context.getSource().getLevel())
+                                                                            .kingdoms()
+                                                                            .stream()
+                                                                            .filter(k -> !k.fallen())
+                                                                            .map(KingdomSavedData.Kingdom::name),
+                                        builder));
     }
     private static RequiredArgumentBuilder<CommandSourceStack, String> target() {
         return Commands.argument("target", StringArgumentType.greedyString())

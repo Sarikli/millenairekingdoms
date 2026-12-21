@@ -339,9 +339,6 @@ final class AtlasScreen extends Screen {
                     line(t("claim_entry", c.getString("targetName"), c.getLong("expiresDay")));
                 }
             }
-            if (info.getInt("fiefCount") > 0) {
-                line(t("fiefs", info.getInt("fiefCount")));
-            }
             if (info.getBoolean("economicRights")) {
                 line(t("income", info.getLong("income")));
                 line(t("owed", info.getLong("owed")));

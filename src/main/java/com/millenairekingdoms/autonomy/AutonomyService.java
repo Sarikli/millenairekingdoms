@@ -205,43 +205,25 @@ public final class AutonomyService {
                 continue;
             if (myVassal != null) {
                 if (!t.id().equals(myVassal.suzerainKingdomId())
+                        || myVassal.loyalty() >= feudalCfg.vassalDisobedienceThreshold()
                         || Military.strength(level, data, k.id()) * 4L < Military.defence(level, data, t.id()) * 3L)
                     continue;
             }
-            Kingdom effectiveDefender = t;
             if (feudal != null && com.millenairekingdoms.feudal.FeudalDiplomacyService.hasActivePact(
                     feudal, k.id(), t.id(), day))
                 continue;
             if (myVassal == null && feudal != null) {
                 var tv = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, t.id());
-                if (tv != null) {
-                    if (tv.suzerainKingdomId().equals(k.id()))
-                        continue;
-                    if (feudalCfg.vassalAutoDefense()
-                            && data.activeWarBetween(k.id(), tv.suzerainKingdomId()) == null) {
-                        if (data.truceUntil(k.id(), tv.suzerainKingdomId()) > day)
-                            continue;
-                        Kingdom suz = data.kingdom(tv.suzerainKingdomId());
-                        if (suz != null && suz.active() && !suz.fallen())
-                            effectiveDefender = suz;
-                    }
-                } else {
-                    UUID vanguard = com.millenairekingdoms.feudal.FeudalDiplomacyService.strongestPactVanguard(
-                            level, data, feudal, k.id(), t.id(), day, Math.max(0L, Military.defence(level, data, t.id())));
-                    if (vanguard != null) {
-                        Kingdom vanRealm = data.kingdom(vanguard);
-                        if (vanRealm != null && vanRealm.active() && !vanRealm.fallen())
-                            effectiveDefender = vanRealm;
-                    }
-                }
+                if (tv != null && tv.suzerainKingdomId().equals(k.id()))
+                    continue;
             }
             Village other = PoliticsService.village(level, t.capital());
             if (other == null)
                 continue;
             int relation = capital.getRelation(other.getId());
             if (relation > s.warThreshold()
-                    || !neighbours(level, data, k, effectiveDefender)
-                    || !targetable(level, data, k, effectiveDefender))
+                    || !neighbours(level, data, k, t)
+                    || !targetable(level, data, k, t))
                 continue;
             double distance = capital.getCenter().distSqr(other.getCenter());
             if (best == null || relation < bestRelation || relation == bestRelation && distance < bestDistance) {

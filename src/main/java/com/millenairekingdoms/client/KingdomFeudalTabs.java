@@ -71,7 +71,6 @@ final class KingdomFeudalTabs {
     }
 
     private static void clearConfirms(KingdomScreen screen) {
-        screen.confirmFiefRevoke = false;
         screen.confirmVassalRelease = false;
         screen.confirmPactBreak = false;
     }
@@ -133,99 +132,30 @@ final class KingdomFeudalTabs {
             screen.button(x, btnY, halfBtn, t("feudal.tax_relief"),
                     b -> screen.send(KingdomActionPayload.of("FEUDAL_TAX_RELIEF", vId)),
                     canRelief, canDecide ? t("feudal.hint_capital_or_relief") : t("feudal.ruler_only"));
-            boolean canSeat = canDecide && selVillage.getBoolean("canBeSeat");
-            screen.button(x + halfBtn + 2, btnY, lw - halfBtn - 2, t("feudal.found_fief"),
-                    b -> screen.send(KingdomActionPayload.of("FEUDAL_FIEF_CREATE", vId)),
-                    canSeat, canDecide ? t("feudal.hint_seat_level", feudal.getInt("minSeatLevel"))
+            boolean canCreateVassal = canDecide && selVillage.getBoolean("canBeVassalCapital");
+            screen.button(x + halfBtn + 2, btnY, lw - halfBtn - 2,
+                    Component.translatableWithFallback("millenairekingdoms.gui.feudal.create_vassal", "Found vassal"),
+                    b -> screen.send(KingdomActionPayload.of("FEUDAL_VASSAL_CREATE", vId)),
+                    canCreateVassal, canDecide ? t("feudal.hint_seat_level", feudal.getInt("minSeatLevel"))
                             : t("feudal.ruler_only"));
         }
 
-        // Right: Regional Fiefs
-        var fiefs = feudal.getList("fiefs", Tag.TAG_COMPOUND);
-        screen.text(rx, y, t("feudal.fiefs_title", fiefs.size()), TITLE, rw);
-        CompoundTag selFief = findById(fiefs, "id", screen.selectedFief);
-        if (selFief == null && !fiefs.isEmpty()) {
-            selFief = fiefs.getCompound(0);
-            screen.selectedFief = selFief.getUUID("id");
-            screen.selectedAttachedMember = null;
-            screen.selectedAttachCandidate = null;
-        }
-        int fListH = Math.max(40, screen.bottom() - (y + 11) - 62);
+        // Right: Vassals summary (full split lands in Phase C)
+        var vassals = feudal.getList("vassals", Tag.TAG_COMPOUND);
+        screen.text(rx, y, t("feudal.vassals_title"), TITLE, rw);
+        int fListH = Math.max(40, screen.bottom() - (y + 11) - 18);
         var fList = screen.list(rx, y + 11, rw, fListH);
-        if (fiefs.isEmpty()) {
-            fList.addWrapped(screen.font(), t("feudal.no_fiefs"), MUTED);
+        if (vassals.isEmpty()) {
+            fList.addWrapped(screen.font(), t("feudal.no_bonds"), MUTED);
         } else {
-            for (Tag raw : fiefs) {
-                CompoundTag f = (CompoundTag) raw;
-                UUID fId = f.getUUID("id");
-                fList.add(t("feudal.fief_row", f.getString("name"), f.getInt("seatLoyalty"),
-                        coins(f.getLong("localOwed"))), TITLE,
-                        fId.equals(screen.selectedFief) && screen.selectedAttachedMember == null, () -> {
-                            screen.selectedFief = fId;
-                            screen.selectedAttachedMember = null;
-                            screen.selectedAttachCandidate = null;
-                            screen.confirmFiefRevoke = false;
-                            screen.rebuild();
-                        });
-                for (Tag aRaw : f.getList("attached", Tag.TAG_COMPOUND)) {
-                    CompoundTag a = (CompoundTag) aRaw;
-                    UUID aId = a.getUUID("id");
-                    fList.add(t("feudal.fief_member_row", a.getString("name"), a.getInt("loyalty"),
-                            a.getInt("distance")), TEXT,
-                            fId.equals(screen.selectedFief) && aId.equals(screen.selectedAttachedMember), () -> {
-                                screen.selectedFief = fId;
-                                screen.selectedAttachedMember = aId;
-                                screen.confirmFiefRevoke = false;
-                                screen.rebuild();
-                            });
-                }
+            for (Tag raw : vassals) {
+                CompoundTag v = (CompoundTag) raw;
+                String status = v.getBoolean("tributeWithheld") ? " (withheld)" : "";
+                fList.addWrapped(screen.font(),
+                        Component.literal(v.getString("name") + " · " + v.getInt("loyalty") + "/100 · "
+                                + v.getInt("tributePercent") + "%" + status),
+                        v.getBoolean("tributeWithheld") ? BAD : TEXT);
             }
-        }
-        if (selFief != null) {
-            UUID fId = selFief.getUUID("id");
-            int fy = y + 14 + fListH;
-            var attachable = selFief.getList("attachable", Tag.TAG_COMPOUND);
-            CompoundTag cand = findById(attachable, "id", screen.selectedAttachCandidate);
-            if (cand == null && !attachable.isEmpty()) {
-                cand = attachable.getCompound(0);
-                screen.selectedAttachCandidate = cand.getUUID("id");
-            }
-            if (cand != null) {
-                int idx = indexOfId(attachable, "id", cand.getUUID("id"));
-                UUID nextCand = attachable.getCompound((idx + 1) % attachable.size()).getUUID("id");
-                screen.button(rx, fy, rw, t("feudal.attach_pick", cand.getString("name"), cand.getInt("distance")),
-                        b -> {
-                            screen.selectedAttachCandidate = nextCand;
-                            screen.rebuild();
-                        }, attachable.size() > 1, null);
-            } else {
-                screen.button(rx, fy, rw, t("feudal.no_attachable"), b -> {}, false,
-                        t("feudal.hint_attach_dist", feudal.getInt("maxAttachDistance")));
-            }
-            fy += 18;
-            int halfBtn = (rw - 2) / 2;
-            UUID attId = cand == null ? null : cand.getUUID("id");
-            screen.button(rx, fy, halfBtn, t("feudal.attach"),
-                    b -> screen.send(KingdomActionPayload.of("FEUDAL_FIEF_ATTACH", fId, attId)),
-                    canDecide && attId != null, canDecide ? null : t("feudal.ruler_only"));
-            UUID detId = screen.selectedAttachedMember;
-            screen.button(rx + halfBtn + 2, fy, rw - halfBtn - 2, t("feudal.detach"),
-                    b -> {
-                        screen.selectedAttachedMember = null;
-                        screen.send(KingdomActionPayload.of("FEUDAL_FIEF_DETACH", fId, detId));
-                    }, canDecide && detId != null, canDecide ? null : t("feudal.ruler_only"));
-            screen.button(rx, screen.bottom() - 18, rw,
-                    t(screen.confirmFiefRevoke ? "feudal.confirm_revoke_fief" : "feudal.revoke_fief"), b -> {
-                        if (screen.confirmFiefRevoke) {
-                            screen.confirmFiefRevoke = false;
-                            screen.selectedFief = null;
-                            screen.selectedAttachedMember = null;
-                            screen.send(KingdomActionPayload.of("FEUDAL_FIEF_REVOKE", fId));
-                        } else {
-                            screen.confirmFiefRevoke = true;
-                            screen.rebuild();
-                        }
-                    }, canDecide, canDecide ? null : t("feudal.ruler_only"));
         }
     }
 

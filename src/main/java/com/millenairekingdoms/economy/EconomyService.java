@@ -128,12 +128,13 @@ public final class EconomyService {
             java.util.Set<UUID> connected, com.millenairekingdoms.roads.RoadConfig.Settings roadCfg,
             com.millenairekingdoms.feudal.FeudalSavedData feudalData,
             com.millenairekingdoms.feudal.FeudalConfig.Settings feudalCfg) {
-        long gross = com.millenairekingdoms.feudal.FiefService.grossMemberIncome(
-                level, data, kingdom, member, connected, roadCfg, feudalData, feudalCfg);
+        long raw = (long) centerLevel(PoliticsService.village(level, member)) * DENIERS_PER_LEVEL
+                + (connected.contains(member) ? roadCfg.connectedVillageDailyBonus() : 0L);
         if (feudalCfg == null || !feudalCfg.enabled() || kingdom == null || member.equals(kingdom.capital()))
-            return gross;
-        boolean inFief = feudalData != null && feudalData.fiefGoverningVillage(kingdom.id(), member) != null;
-        return com.millenairekingdoms.feudal.FiefService.crownShare(gross, inFief, feudalCfg);
+            return raw;
+        double eff = com.millenairekingdoms.feudal.AuthorityService.taxEfficiency(
+                level, data, feudalData, kingdom.id(), member, Math.max(0L, data.day()), feudalCfg);
+        return Math.round(raw * eff);
     }
 
     /**

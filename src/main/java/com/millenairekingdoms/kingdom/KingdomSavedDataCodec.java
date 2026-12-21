@@ -3,6 +3,7 @@ package com.millenairekingdoms.kingdom;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.BELLIGERENT_FALLEN_REASON;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.CONQUERED_REASON;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.FORMAT;
+import static com.millenairekingdoms.kingdom.KingdomSavedData.INTERNAL_COLLAPSE;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.MAX_RULER_NAME;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.PEACE_REASONS;
 import static com.millenairekingdoms.kingdom.KingdomSavedData.STAGE3_WAR;
@@ -466,7 +467,8 @@ final class KingdomSavedDataCodec {
     static void validateWars(Map<UUID, Kingdom> kingdoms, Map<UUID, War> wars) {
         Set<Pair> activePairs = new HashSet<>();
         wars.forEach((id, w) -> {
-            check(id.equals(w.id()) && !id.equals(STAGE3_WAR) && !w.attackerKingdom().equals(w.defenderKingdom())
+            check(id.equals(w.id()) && !id.equals(STAGE3_WAR) && !id.equals(INTERNAL_COLLAPSE)
+                            && !w.attackerKingdom().equals(w.defenderKingdom())
                             && w.startGameTime() >= 0 && kingdoms.containsKey(w.attackerKingdom())
                             && kingdoms.containsKey(w.defenderKingdom()),
                     "Invalid war identity/participants.");
@@ -485,8 +487,12 @@ final class KingdomSavedDataCodec {
                                 && id.equals(kingdoms.get(w.defenderKingdom()).fallenInWar()),
                         "Conquered war must name the kingdom that fell in it.");
         });
-        // A kingdom falls exactly once, in a recorded CONQUERED war where it was the defender.
+        // A kingdom falls exactly once, either in a recorded CONQUERED war or via INTERNAL_COLLAPSE.
         kingdoms.values().stream().filter(Kingdom::fallen).forEach(k -> {
+            if (INTERNAL_COLLAPSE.equals(k.fallenInWar())) {
+                check(!k.active(), "Collapsed kingdom must be inactive.");
+                return;
+            }
             War w = wars.get(k.fallenInWar());
             check(!k.active() && w != null && w.status() == WarStatus.CONQUERED && w.defenderKingdom().equals(k.id()),
                     "Invalid fallen kingdom.");

@@ -22,7 +22,7 @@ import org.millenaire.village.Village;
  */
 public final class LoyaltyService {
     public record LoyaltyBreakdown(int currentLoyalty, int roadBonus, int peaceBonus, int seatDevelopmentBonus,
-            int taxReliefBonus, int fiefAutonomyBonus, int distancePenalty, int culturePenalty,
+            int taxReliefBonus, int distancePenalty, int culturePenalty,
             int warExhaustionPenalty, int raidLossPenalty, int bankruptPenalty, int netDailyDelta, double authority,
             double integrationRatio, boolean taxReliefActive, boolean unrest, boolean criticalUnrest) {}
 
@@ -34,13 +34,13 @@ public final class LoyaltyService {
         Kingdom kingdom = kingdomData == null || kingdomId == null ? null : kingdomData.kingdom(kingdomId);
         if (kingdom != null && villageId != null && villageId.equals(kingdom.capital())) {
             return new VillageLoyaltyState(
-                    villageId, kingdomId, 100, settings.integrationRequiredDays(), -1L, -1L, null);
+                    villageId, kingdomId, 100, settings.integrationRequiredDays(), -1L, -1L);
         }
         VillageLoyaltyState existing = feudalData == null || villageId == null
                 ? null
                 : feudalData.villageState(villageId);
         if (existing == null || kingdomId == null || !kingdomId.equals(existing.ownerKingdomId())) {
-            return new VillageLoyaltyState(villageId, kingdomId, settings.defaultLoyalty(), 0, -1L, -1L, null);
+            return new VillageLoyaltyState(villageId, kingdomId, settings.defaultLoyalty(), 0, -1L, -1L);
         }
         return existing;
     }
@@ -58,7 +58,7 @@ public final class LoyaltyService {
         FeudalConfig.Settings settings = cfg == null ? FeudalConfig.Settings.DEFAULT : cfg;
         Kingdom kingdom = kingdomData == null || kingdomId == null ? null : kingdomData.kingdom(kingdomId);
         if (kingdom == null || kingdom.fallen() || villageId == null || villageId.equals(kingdom.capital())) {
-            return new LoyaltyBreakdown(100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, 1.0, false, false, false);
+            return new LoyaltyBreakdown(100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, 1.0, false, false, false);
         }
 
         SeatContext ctx = AuthorityService.resolveSeat(level, kingdomData, feudalData, kingdomId, villageId);
@@ -77,10 +77,6 @@ public final class LoyaltyService {
                 : 0;
         boolean relief = state.isTaxReliefActive(currentDay);
         int taxReliefBonus = relief ? settings.taxReliefDailyLoyaltyBonus() : 0;
-        FeudalSavedData.Fief fief = feudalData == null ? null : feudalData.fiefGoverningVillage(kingdomId, villageId);
-        int fiefAutonomyBonus = (fief != null && villageId.equals(fief.seatVillageId()))
-                ? settings.fiefSeatAutonomyBonus()
-                : 0;
 
         int distancePenalty = (int) Math.round((1.0 - auth) * settings.maxDistanceDailyPenalty());
         int reqDays = Math.max(1, settings.integrationRequiredDays());
@@ -111,12 +107,12 @@ public final class LoyaltyService {
                 : 0;
         int bankruptPenalty = bankrupt ? settings.bankruptDailyPenalty() : 0;
 
-        int net = (roadBonus + peaceBonus + seatDevelopmentBonus + taxReliefBonus + fiefAutonomyBonus)
+        int net = (roadBonus + peaceBonus + seatDevelopmentBonus + taxReliefBonus)
                 - (distancePenalty + culturePenalty + warExhaustionPenalty + raidLossPenalty + bankruptPenalty);
         boolean unrest = state.loyalty() < settings.unrestThreshold();
         boolean criticalUnrest = state.loyalty() < settings.criticalUnrestThreshold();
         return new LoyaltyBreakdown(state.loyalty(), roadBonus, peaceBonus, seatDevelopmentBonus, taxReliefBonus,
-                fiefAutonomyBonus, distancePenalty, culturePenalty, warExhaustionPenalty, raidLossPenalty,
+                distancePenalty, culturePenalty, warExhaustionPenalty, raidLossPenalty,
                 bankruptPenalty, net, auth, integrationRatio, relief, unrest, criticalUnrest);
     }
 
@@ -168,7 +164,7 @@ public final class LoyaltyService {
 
                 long nextRelief = prev.isTaxReliefActive(day) ? prev.taxReliefUntilDay() : -1L;
                 feudalData.putVillageState(new VillageLoyaltyState(member, kingdom.id(), nextLoyalty,
-                        nextIntegrationDays, nextRelief, prev.lastRaidLossDay(), prev.governingFiefId()));
+                        nextIntegrationDays, nextRelief, prev.lastRaidLossDay()));
 
                 notifyUnrestThresholdCrossed(level, kingdom.id(), member, prev.loyalty(), nextLoyalty, cfg);
             }
@@ -214,7 +210,7 @@ public final class LoyaltyService {
         long untilDay = baseDay + settings.taxReliefDurationDays();
         VillageLoyaltyState cur = effectiveState(kingdomData, feudalData, kingdomId, villageId, settings);
         VillageLoyaltyState updated = new VillageLoyaltyState(villageId, kingdomId, cur.loyalty(),
-                cur.integrationDays(), untilDay, cur.lastRaidLossDay(), cur.governingFiefId());
+                cur.integrationDays(), untilDay, cur.lastRaidLossDay());
         feudalData.putVillageState(updated);
         return updated;
     }
@@ -240,11 +236,11 @@ public final class LoyaltyService {
         long today = Math.max(0L, kingdomData.day());
         if (transferredToNewOwner) {
             feudalData.putVillageState(new VillageLoyaltyState(
-                    villageId, owner, cfg.conqueredInitialLoyalty(), 0, -1L, today, null));
+                    villageId, owner, cfg.conqueredInitialLoyalty(), 0, -1L, today));
         } else {
             VillageLoyaltyState cur = effectiveState(kingdomData, feudalData, owner, villageId, cfg);
             feudalData.putVillageState(new VillageLoyaltyState(villageId, owner, cur.loyalty(),
-                    cur.integrationDays(), cur.taxReliefUntilDay(), today, cur.governingFiefId()));
+                    cur.integrationDays(), cur.taxReliefUntilDay(), today));
         }
     }
 }

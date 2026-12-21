@@ -45,6 +45,8 @@ public final class KingdomSavedData extends SavedData {
     public static final int FORMAT = 7;
     /** Marks pre-4.2A two-win campaigns. Never produced by campaign(), so their progress stays historical. */
     public static final UUID STAGE3_WAR = new UUID(0L, 0L);
+    /** Sentinel fallenInWar marker for an empire dissolved by internal collapse rather than conquest. */
+    public static final UUID INTERNAL_COLLAPSE = new UUID(0L, 1L);
 
     /** Share of a war's initial defender members (capital excluded) the attacker must hold before the capital opens. */
     public static final int CAPITAL_PERCENT = 60;
@@ -766,6 +768,98 @@ public final class KingdomSavedData extends SavedData {
         publish(new State(kingdoms, membership, revisions, state.progress, state.active, state.receipts, state.last,
                 state.wars, state.rulers, state.ledger));
         return java.util.List.copyOf(created);
+    }
+
+    /** Transfers a single non-capital member village between two active living kingdoms atomically. */
+    public void transferMember(UUID fromKingdomId, UUID toKingdomId, UUID villageId) {
+        check(fromKingdomId != null && toKingdomId != null && !fromKingdomId.equals(toKingdomId),
+                "Transfer requires two distinct kingdoms.");
+        Kingdom from = kingdom(fromKingdomId);
+        Kingdom to = kingdom(toKingdomId);
+        check(from != null && from.active && !from.fallen() && to != null && to.active && !to.fallen(),
+                "Both kingdoms must exist and be active.");
+        check(villageId != null && fromKingdomId.equals(owner(villageId)),
+                "Village must belong to the source kingdom.");
+        check(!villageId.equals(from.capital), "A kingdom's capital cannot be transferred.");
+        check(!involves(villageId) && orderFromSource(villageId) == null && orderAgainst(villageId) == null,
+                "Village in an active raid or pending order cannot be transferred.");
+        var membership = new HashMap<>(state.membership);
+        membership.put(villageId, toKingdomId);
+        var revisions = new HashMap<>(state.revisions);
+        revisions.put(villageId, Math.addExact(revision(villageId), 1L));
+        publish(new State(state.kingdoms, membership, revisions, state.progress, state.active, state.receipts,
+                state.last, state.wars, state.rulers, state.ledger));
+    }
+
+    /**
+     * Atomically dissolves a collapsed empire: marks it fallen with INTERNAL_COLLAPSE, removes its ruler and owed
+     * income, closes all its active wars as PEACE (BELLIGERENT_FALLEN), creates successor breakaway kingdoms, and
+     * releases remaining villages (including the former capital) as independent unassigned villages.
+     */
+    public List<Kingdom> dissolveCollapsedEmpire(UUID parentKingdomId, List<SecessionSpec> breakaways) {
+        Kingdom parent = kingdom(parentKingdomId);
+        check(parent != null && !parent.fallen(), "Unknown or fallen parent kingdom.");
+        check(breakaways != null && !breakaways.isEmpty(), "At least one breakaway realm is required.");
+        Set<UUID> currentMembers = members(parentKingdomId);
+        check(currentMembers.stream().noneMatch(this::involves),
+                "Cannot dissolve a kingdom while any of its villages is in an active raid.");
+
+        Set<String> usedNames = new HashSet<>();
+        state.kingdoms.values().forEach(k -> usedNames.add(k.name.toLowerCase(java.util.Locale.ROOT)));
+        Set<UUID> movingVillages = new HashSet<>();
+
+        var kingdoms = new HashMap<>(state.kingdoms);
+        var membership = new HashMap<>(state.membership);
+        var revisions = new HashMap<>(state.revisions);
+        var wars = new HashMap<>(state.wars);
+        var rulers = new HashMap<>(state.rulers);
+        var owed = new HashMap<>(state.ledger.owed);
+        var created = new java.util.ArrayList<Kingdom>(breakaways.size());
+
+        kingdoms.put(parent.id, new Kingdom(parent.id, parent.name, parent.capital, false, INTERNAL_COLLAPSE));
+        rulers.remove(parent.id);
+        owed.remove(parent.id);
+        for (War w : List.copyOf(wars.values())) {
+            if (w.status == WarStatus.ACTIVE
+                    && (w.attackerKingdom.equals(parent.id) || w.defenderKingdom.equals(parent.id))) {
+                wars.put(w.id, new War(w.id, w.attackerKingdom, w.defenderKingdom, w.startGameTime,
+                        WarStatus.PEACE, w.initialDefenderMembers, BELLIGERENT_FALLEN_REASON));
+            }
+        }
+
+        for (SecessionSpec spec : breakaways) {
+            check(spec != null, "Secession specification cannot be null.");
+            String cleanName = spec.name.strip();
+            check(!cleanName.isEmpty() && cleanName.length() <= 64
+                            && cleanName.codePoints().noneMatch(Character::isISOControl),
+                    "Kingdom name must contain 1-64 printable characters.");
+            check(usedNames.add(cleanName.toLowerCase(java.util.Locale.ROOT)),
+                    "Kingdom name already exists in this dimension.");
+            check(spec.members().contains(spec.capital()), "Breakaway capital must be a member of its new realm.");
+            for (UUID v : spec.members()) {
+                check(parentKingdomId.equals(owner(v)), "Seceding village must belong to parent kingdom.");
+                check(!v.equals(parent.capital), "Parent kingdom capital must revert to independent.");
+                check(movingVillages.add(v), "Village cannot belong to multiple breakaway realms.");
+            }
+            Kingdom realm = new Kingdom(UUID.randomUUID(), cleanName, spec.capital(), true, null);
+            kingdoms.put(realm.id, realm);
+            for (UUID v : spec.members()) {
+                membership.put(v, realm.id);
+                revisions.put(v, Math.addExact(revision(v), 1L));
+            }
+            created.add(realm);
+        }
+
+        for (UUID v : currentMembers) {
+            if (!movingVillages.contains(v)) {
+                membership.remove(v);
+                revisions.put(v, Math.addExact(revision(v), 1L));
+            }
+        }
+
+        publish(new State(kingdoms, membership, revisions, state.progress, state.active, state.receipts,
+                state.last, wars, rulers, state.ledger.withOwed(owed)));
+        return List.copyOf(created);
     }
 
     /**

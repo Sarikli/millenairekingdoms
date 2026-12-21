@@ -100,23 +100,28 @@ public final class ExpeditionPricingGameTests {
     public static void playerExpeditionPaysUpfrontRequiresReconfirmAndRefundsOnCancel(GameTestHelper h)
             throws Exception {
         var capital = village(h, 1, 1, "Exp capital");
+        var outpost = village(h, 3, 1, "Exp outpost");
         var target = village(h, 8, 8, "Exp target");
         var target2 = village(h, 10, 10, "Exp target 2");
         try {
             var data = KingdomSavedData.get(h.getLevel());
             var k = kingdom(h, capital);
+            data.attach(k.id(), outpost.getId().uuid());
             var alice = player(h, "ExpAlice", capital);
             reputation(h, capital, alice.getUUID(), PoliticsService.CLAIM_REPUTATION);
             run(alice, "kingdom claim");
-            // Give capital enough raiding strength via native guard record or check if strength > 0; if 0, add a guard.
+            // Give capital and outpost enough raiding strength via native guard record or check if strength > 0.
+            var guardType = org.millenaire.culture.ModCultures.getAllVillagerTypes()
+                                    .values()
+                                    .stream()
+                                    .filter(t -> t.isRaider() && t.baseAttackStrength() > 0)
+                                    .findFirst()
+                                    .orElseThrow();
             if (capital.getVillageRaidingStrength() <= 0) {
-                var guardType = org.millenaire.culture.ModCultures.getAllVillagerTypes()
-                                        .values()
-                                        .stream()
-                                        .filter(t -> t.isRaider() && t.baseAttackStrength() > 0)
-                                        .findFirst()
-                                        .orElseThrow();
                 capital.addVillager(UUID.randomUUID(), guardType.id());
+            }
+            if (outpost.getVillageRaidingStrength() <= 0) {
+                outpost.addVillager(UUID.randomUUID(), guardType.id());
             }
             // Put 256 deniers (4 silver) in capital chest.
             chest(h, capital).setItem(0, new ItemStack(ModItems.DENIER_ARGENT.get(), 4));
@@ -137,9 +142,7 @@ public final class ExpeditionPricingGameTests {
                     "Mismatched quoted cost requires reconfirmation and charges nothing");
 
             // Schedule future dueGameTime by setting a waiting order via order(), or cancel immediately if waiting.
-            // Target is loaded here, so let's put target on war? Wait: target is independent! Let's test cancel refund
-            // by putting an active war or cooldown? Even simpler: put target on 1-day cooldown? No, validate() blocks cooldown.
-            // Let's test order() -> if it started (target loaded), verify treasury decreased by quote.cost()!
+            // Target is loaded here, so let's test order() -> verify treasury decreased by quote.cost()!
             var attempt = RaidOrderService.order(alice, target.getId().uuid(), capital.getId().uuid(), quote.cost());
             long afterPay = RoyalTreasurySnapshot.forPlayer(alice).spendableValue();
             h.assertTrue(afterPay == 256 - quote.cost(),
@@ -152,7 +155,7 @@ public final class ExpeditionPricingGameTests {
             // Legacy unpaid order (quotedCost == 0) cancels cleanly without touching treasury.
             long now = h.getLevel().getGameTime();
             if (data.orderOf(k.id()) == null) {
-                var legacy = data.addOrder(UUID.randomUUID(), k.id(), target2.getId().uuid(), capital.getId().uuid(),
+                var legacy = data.addOrder(UUID.randomUUID(), k.id(), target2.getId().uuid(), outpost.getId().uuid(),
                         alice.getUUID(), now, now + 1000, now + 2000, 0L, 0);
                 h.assertTrue(legacy.quotedCost() == 0, "Legacy unpaid order has quotedCost 0");
                 RaidOrderService.cancel(alice);
@@ -163,7 +166,7 @@ public final class ExpeditionPricingGameTests {
                 data.abdicate(k.id(), alice.getUUID());
                 long beforeNpc = RoyalTreasurySnapshot.forNpc(h.getLevel(), k.id()).spendableValue();
                 var npcOrder = RaidOrderService.orderNpc(h.getLevel(), data, k.id(), target2.getId().uuid(),
-                        capital.getId().uuid(), now + 5000, now + 24000);
+                        outpost.getId().uuid(), now + 5000, now + 24000);
                 h.assertTrue(npcOrder.quotedCost() > 0 && npcOrder.quotedStrength() > 0,
                         "NPC order records positive quotedCost and quotedStrength");
                 // Another capital expense is not blocked while the expedition order is waiting in PAID.
@@ -181,7 +184,7 @@ public final class ExpeditionPricingGameTests {
             }
             h.succeed();
         } finally {
-            remove(h, capital, target, target2);
+            remove(h, capital, outpost, target, target2);
         }
     }
 
