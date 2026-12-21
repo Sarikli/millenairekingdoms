@@ -444,6 +444,52 @@ public final class GuiGameTests {
             h.assertTrue(level.getServer().getCommands().getDispatcher()
                             .execute("kingdoms feudal status " + r.kingdom().id(), op) == 1,
                     "OP level 2 can execute /kingdoms feudal status");
+
+            // Capital exception: non-carriesRaid village type may raid as a kingdom capital, but not as a member.
+            var nonRaidType = org.millenaire.culture.ModCultures.getAllVillageTypes().values().stream()
+                    .filter(t -> !t.loneBuilding() && !t.playerControlled() && !t.carriesRaid())
+                    .sorted(java.util.Comparator.comparing(t -> t.id().toString()))
+                    .findFirst()
+                    .orElseThrow();
+            var nrCap = AutonomySupport.village(h, 12, 1, "NonRaidCap", nonRaidType);
+            var nrMem = AutonomySupport.village(h, 14, 1, "NonRaidMem", nonRaidType);
+            var nrTarget = AutonomySupport.village(h, 16, 1, "NonRaidTarget");
+            try {
+                AutonomySupport.raider(nrCap);
+                AutonomySupport.raider(nrMem);
+                var nrK = AutonomySupport.kingdom(d, nrCap);
+                d.attach(nrK.id(), id(nrMem));
+                var nrRuler = Stage5Support.player(h, "NrRuler", nrCap);
+                Stage5Support.reputation(h, nrCap, nrRuler.getUUID(),
+                        com.millenairekingdoms.politics.PoliticsService.CLAIM_REPUTATION);
+                d.claimRule(nrK.id(), nrRuler.getUUID(), "NrRuler", level.getGameTime());
+
+                h.assertTrue(com.millenairekingdoms.autonomy.Military.carriesRaids(d, nrCap)
+                                && com.millenairekingdoms.autonomy.Military.problem(d, nrCap, nrTarget) == null,
+                        "Non-carriesRaid kingdom capital must be allowed to launch raids when raiders are home");
+                h.assertTrue(!com.millenairekingdoms.autonomy.Military.carriesRaids(d, nrMem)
+                                && "village type sends no raids".equals(
+                                        com.millenairekingdoms.autonomy.Military.problem(d, nrMem, nrTarget)),
+                        "Non-carriesRaid non-capital member village must still be blocked from raiding");
+                var picked = com.millenairekingdoms.autonomy.Military.bestSource(level, d, nrK.id(), nrTarget);
+                h.assertTrue(picked != null && picked.getId().equals(nrCap.getId()),
+                        "bestSource must select the non-carriesRaid capital over the non-capital member");
+                var sources = KingdomScreens.build(nrRuler).getList("sources", Tag.TAG_COMPOUND);
+                boolean capFlag = false, memFlag = true;
+                for (Tag raw : sources) {
+                    net.minecraft.nbt.CompoundTag s = (net.minecraft.nbt.CompoundTag) raw;
+                    if (id(nrCap).equals(s.getUUID("id")))
+                        capFlag = s.getBoolean("carries");
+                    else if (id(nrMem).equals(s.getUUID("id")))
+                        memFlag = s.getBoolean("carries");
+                }
+                h.assertTrue(capFlag && !memFlag,
+                        "KingdomScreens sources must report carries=true for capital and false for non-raid member");
+                d.clearRuler(nrK.id());
+                KingdomScreens.forget(nrRuler.getUUID());
+            } finally {
+                remove(h, nrCap, nrMem, nrTarget);
+            }
             h.succeed();
         } finally {
             com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(oldFeudal);

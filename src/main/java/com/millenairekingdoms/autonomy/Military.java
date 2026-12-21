@@ -37,12 +37,20 @@ public final class Military {
     }
 
     /**
-     * Whether Millénaire lets this kind of village send raids at all (VillageType.carriesRaid, its own natural-raid
-     * rule).
+     * Whether a village may send conquest raids. Non-capital villages follow Millénaire's {@code VillageType.carriesRaid};
+     * any living kingdom capital may always field raids regardless of village type (when it has raiders at home).
      */
     public static boolean carriesRaids(Village village) {
+        return carriesRaids(null, village);
+    }
+
+    public static boolean carriesRaids(KingdomSavedData data, Village village) {
+        if (village == null)
+            return false;
         var type = ModCultures.getVillageType(village.getVillageTypeId());
-        return type != null && !type.loneBuilding() && type.carriesRaid();
+        if (type == null || type.loneBuilding())
+            return false;
+        return type.carriesRaid() || (data != null && data.isCapital(village.getId().uuid()));
     }
 
     /**
@@ -51,7 +59,11 @@ public final class Military {
      * raiding strength.
      */
     public static String problem(Village source, Village target) {
-        if (!carriesRaids(source))
+        return problem(null, source, target);
+    }
+
+    public static String problem(KingdomSavedData data, Village source, Village target) {
+        if (!carriesRaids(data, source))
             return "village type sends no raids";
         if (busy(source))
             return "already busy with a raid";
@@ -68,7 +80,7 @@ public final class Military {
         long total = 0;
         for (UUID member : data.members(kingdom)) {
             Village v = PoliticsService.village(level, member);
-            if (v != null && carriesRaids(v))
+            if (v != null && carriesRaids(data, v))
                 total += Math.max(0, v.getVillageRaidingStrength());
         }
         return total;
@@ -95,7 +107,7 @@ public final class Military {
                 .map(id -> PoliticsService.village(level, id))
                 .filter(v
                         -> v != null && !v.getId().equals(target.getId()) && !data.sourceBusy(v.getId().uuid())
-                                && problem(v, target) == null && !target.getId().equals(v.getParentVillageId())
+                                && problem(data, v, target) == null && !target.getId().equals(v.getParentVillageId())
                                 && !v.getId().equals(target.getParentVillageId()))
                 .min(Comparator.comparingInt((Village v) -> - v.getVillageRaidingStrength())
                                 .thenComparingDouble(v -> v.getCenter().distSqr(target.getCenter())))
@@ -106,7 +118,7 @@ public final class Military {
     public static boolean anyReady(ServerLevel level, KingdomSavedData data, UUID kingdom) {
         for (UUID member : data.members(kingdom)) {
             Village v = PoliticsService.village(level, member);
-            if (v != null && carriesRaids(v) && !busy(v) && availableRaiders(v) > 0)
+            if (v != null && carriesRaids(data, v) && !busy(v) && availableRaiders(v) > 0)
                 return true;
         }
         return false;
@@ -117,7 +129,7 @@ public final class Military {
         int count = 0;
         for (UUID member : data.members(kingdom)) {
             Village v = PoliticsService.village(level, member);
-            if (v != null && carriesRaids(v) && !busy(v) && !data.sourceBusy(member) && availableRaiders(v) > 0)
+            if (v != null && carriesRaids(data, v) && !busy(v) && !data.sourceBusy(member) && availableRaiders(v) > 0)
                 count++;
         }
         return count;
@@ -128,7 +140,7 @@ public final class Military {
         int count = 0;
         for (UUID member : data.members(kingdom)) {
             Village v = PoliticsService.village(level, member);
-            if (v != null && carriesRaids(v) && availableRaiders(v) > 0)
+            if (v != null && carriesRaids(data, v) && availableRaiders(v) > 0)
                 count++;
         }
         return count;

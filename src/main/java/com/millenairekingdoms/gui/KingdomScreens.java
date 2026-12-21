@@ -433,7 +433,7 @@ public final class KingdomScreens {
                     e.putBoolean("roadConnected", roadConnected.contains(v.getId().uuid()));
                     e.putInt("raiders", Military.availableRaiders(v));
                     e.putInt("strength", v.getVillageRaidingStrength());
-                    e.putBoolean("carries", Military.carriesRaids(v));
+                    e.putBoolean("carries", Military.carriesRaids(data, v));
                     e.putBoolean("busy", Military.busy(v) || data.sourceBusy(v.getId().uuid()));
                     e.putInt("x", v.getCenter().getX());
                     e.putInt("z", v.getCenter().getZ());

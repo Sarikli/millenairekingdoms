@@ -177,7 +177,7 @@ public final class RaidOrderService {
             source = PoliticsService.village(level, fixedSource);
             if (source == null || !order.kingdom().equals(data.owner(fixedSource)))
                 return Attempt.dropped("the raiding village left the kingdom");
-            String problem = Military.problem(source, target);
+            String problem = Military.problem(data, source, target);
             if (problem != null)
                 return Attempt.waiting(PoliticsService.name(source) + ": " + problem);
         } else {
@@ -402,7 +402,7 @@ public final class RaidOrderService {
                     "millenairekingdoms.raid.foreign_source", "The raiding village must belong to your kingdom.");
             KingdomException.check(!data.sourceBusy(sourceId), "millenairekingdoms.raid.source_busy",
                     "%s already has a conquest raid waiting or under way.", PoliticsService.name(source));
-            String problem = Military.problem(source, target);
+            String problem = Military.problem(data, source, target);
             KingdomException.check(problem == null, "millenairekingdoms.raid.source_not_ready", "%s is not ready: %s.",
                     PoliticsService.name(source), problem);
         } else

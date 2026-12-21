@@ -130,7 +130,7 @@ public final class KingdomsCommands {
                         for (UUID m : data.members(k.id())) {
                             var mv = com.millenairekingdoms.politics.PoliticsService.village(level, m);
                             if (mv == null) continue;
-                            String problem = com.millenairekingdoms.autonomy.Military.problem(mv, tv);
+                            String problem = com.millenairekingdoms.autonomy.Military.problem(data, mv, tv);
                             reply(c, com.millenairekingdoms.localization.PublicText.of("    from %s: %s", com.millenairekingdoms.politics.PoliticsService.name(mv), (problem == null ? com.millenairekingdoms.localization.PublicText.of("ready") : problem)));
                         }
                     }

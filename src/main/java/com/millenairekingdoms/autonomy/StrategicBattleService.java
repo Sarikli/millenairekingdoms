@@ -295,7 +295,7 @@ public final class StrategicBattleService {
         for (var village : VillageSavedData.get(level).getVillageManager().getAllVillages())
             if (source.getId().equals(village.getRaidTarget()) || target.getId().equals(village.getRaidTarget()))
                 return "Another native physical operation targets these forces";
-        return Military.problem(source, target);
+        return Military.problem(data, source, target);
     }
     /** Ordinary SavedData worker plus actual-file readback: queued or in-memory state cannot acknowledge a victory. */
     public static void acknowledgePolitical(ServerLevel level, KingdomSavedData data) {
