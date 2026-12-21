@@ -7,10 +7,9 @@ import static com.millenairekingdoms.client.KingdomScreen.TEXT;
 import static com.millenairekingdoms.client.KingdomScreen.TITLE;
 import static com.millenairekingdoms.client.KingdomScreen.coins;
 import static com.millenairekingdoms.client.KingdomScreen.t;
+import static com.millenairekingdoms.client.KingdomScreen.tf;
 
 import com.millenairekingdoms.network.KingdomActionPayload;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.client.gui.components.EditBox;
@@ -20,8 +19,9 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 
 /**
- * Feudalism and Diplomacy sub-page layouts (Loyalty & Fiefs, Vassals & Pacts, Peace Table)
- * for {@link KingdomScreen}. All mutations send requests to the server and never trust client state.
+ * Internal Feudalism sub-page (`Rulership -> Feudal`: Villages & Loyalty, Found Vassal, Vassals Management)
+ * plus package-private Diplomacy panes (Agreements, Inbox & Villages, Multi-War Peace Table) for {@link KingdomCoreTabs}.
+ * All mutations send requests to the server and never trust client state.
  */
 final class KingdomFeudalTabs {
     private static final String[] PEACE_TERMS = {
@@ -30,6 +30,8 @@ final class KingdomFeudalTabs {
 
     private KingdomFeudalTabs() {}
 
+    // ---------------------------------------------------------------- Rulership -> Feudal (Internal)
+
     static void feudalTab(KingdomScreen screen) {
         int x = screen.x0(), y = screen.y0(), w = screen.contentWidth();
         CompoundTag feudal = screen.view.getCompound("feudal");
@@ -37,47 +39,32 @@ final class KingdomFeudalTabs {
             screen.wrapped(x, y, t("feudal.disabled"), w, MUTED, 4);
             return;
         }
-        int inboxCount = feudal.getList("proposals", Tag.TAG_COMPOUND).size();
-        boolean pendingFromOpp = feudal.contains("peaceTable", Tag.TAG_COMPOUND)
-                && feudal.getCompound("peaceTable").contains("pending", Tag.TAG_COMPOUND)
-                && feudal.getCompound("peaceTable").getCompound("pending").getBoolean("fromOpponent");
+        int half = (w - 4) / 2;
+        Component s0 = tf("feudal.section_villages", "Villages & Loyalty");
+        int vassalCount = feudal.getInt("vassalCount");
+        Component s1 = feudal.contains("suzerain", Tag.TAG_COMPOUND)
+                ? tf("feudal.section_suzerain", "Overlord & Independence")
+                : tf("feudal.section_vassals_count", "Vassals (%s)", vassalCount);
 
-        int third = (w - 8) / 3;
-        Component s0 = t("feudal.section_loyalty");
-        Component s1 = inboxCount > 0 ? t("feudal.section_vassals").append(" (!)") : t("feudal.section_vassals");
-        Component s2 = pendingFromOpp ? t("feudal.section_peace").append(" (!)") : t("feudal.section_peace");
-        screen.button(x, y, third, s0, b -> {
+        screen.button(x, y, half, s0, b -> {
             screen.feudalSection = 0;
-            clearConfirms(screen);
+            screen.confirmVassalRelease = false;
             screen.rebuild();
         }, screen.feudalSection != 0, null);
-        screen.button(x + third + 4, y, third, s1, b -> {
+        screen.button(x + half + 4, y, w - half - 4, s1, b -> {
             screen.feudalSection = 1;
-            clearConfirms(screen);
+            screen.confirmVassalRelease = false;
             screen.rebuild();
         }, screen.feudalSection != 1, null);
-        screen.button(x + 2 * (third + 4), y, w - 2 * (third + 4), s2, b -> {
-            screen.feudalSection = 2;
-            clearConfirms(screen);
-            screen.rebuild();
-        }, screen.feudalSection != 2, null);
 
         int sy = y + 20;
-        switch (screen.feudalSection) {
-            case 1 -> vassalsAndPactsSection(screen, feudal, x, sy, w);
-            case 2 -> peaceTableSection(screen, feudal, x, sy, w);
-            default -> loyaltyAndFiefsSection(screen, feudal, x, sy, w);
-        }
+        if (screen.feudalSection == 1)
+            vassalsManagementSection(screen, feudal, x, sy, w);
+        else
+            villagesAndFoundVassalSection(screen, feudal, x, sy, w);
     }
 
-    private static void clearConfirms(KingdomScreen screen) {
-        screen.confirmVassalRelease = false;
-        screen.confirmPactBreak = false;
-    }
-
-    // ---------------------------------------------------------------- section 0: Loyalty & Fiefs
-
-    private static void loyaltyAndFiefsSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
+    private static void villagesAndFoundVassalSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
         int lw = w / 2 - 3;
         int rx = x + lw + 6;
         int rw = w - lw - 6;
@@ -126,94 +113,317 @@ final class KingdomFeudalTabs {
             }
             screen.line(x, dy, line2, lw, selVillage.getBoolean("taxRelief") ? GOOD : MUTED);
             UUID vId = selVillage.getUUID("id");
-            int btnY = screen.bottom() - 18;
-            int halfBtn = (lw - 2) / 2;
             boolean canRelief = selVillage.getBoolean("canGrantRelief");
-            screen.button(x, btnY, halfBtn, t("feudal.tax_relief"),
+            screen.button(x, screen.bottom() - 18, lw, t("feudal.tax_relief"),
                     b -> screen.send(KingdomActionPayload.of("FEUDAL_TAX_RELIEF", vId)),
                     canRelief, canDecide ? t("feudal.hint_capital_or_relief") : t("feudal.ruler_only"));
-            boolean canCreateVassal = canDecide && selVillage.getBoolean("canBeVassalCapital");
-            screen.button(x + halfBtn + 2, btnY, lw - halfBtn - 2,
-                    Component.translatableWithFallback("millenairekingdoms.gui.feudal.create_vassal", "Found vassal"),
-                    b -> screen.send(KingdomActionPayload.of("FEUDAL_VASSAL_CREATE", vId)),
-                    canCreateVassal, canDecide ? t("feudal.hint_seat_level", feudal.getInt("minSeatLevel"))
-                            : t("feudal.ruler_only"));
         }
 
-        // Right: Vassals summary (full split lands in Phase C)
-        var vassals = feudal.getList("vassals", Tag.TAG_COMPOUND);
-        screen.text(rx, y, t("feudal.vassals_title"), TITLE, rw);
-        int fListH = Math.max(40, screen.bottom() - (y + 11) - 18);
-        var fList = screen.list(rx, y + 11, rw, fListH);
-        if (vassals.isEmpty()) {
-            fList.addWrapped(screen.font(), t("feudal.no_bonds"), MUTED);
-        } else {
-            for (Tag raw : vassals) {
-                CompoundTag v = (CompoundTag) raw;
-                String status = v.getBoolean("tributeWithheld") ? " (withheld)" : "";
-                fList.addWrapped(screen.font(),
-                        Component.literal(v.getString("name") + " · " + v.getInt("loyalty") + "/100 · "
-                                + v.getInt("tributePercent") + "%" + status),
-                        v.getBoolean("tributeWithheld") ? BAD : TEXT);
+        // Right: Found Vassal Kingdom from selected village
+        int ry = y;
+        screen.text(rx, ry, tf("feudal.found_vassal_title", "Found Vassal Kingdom"), TITLE, rw);
+        ry += 12;
+        boolean hasSuz = feudal.contains("suzerain", Tag.TAG_COMPOUND);
+        int minLevel = feudal.getInt("minSeatLevel");
+        int maxVassals = feudal.getInt("maxVassals");
+        int curVassals = feudal.getInt("vassalCount");
+        if (hasSuz) {
+            ry = screen.wrapped(rx, ry,
+                    tf("feudal.vassal_depth_blocked", "A vassal kingdom cannot found vassals of its own."),
+                    rw, BAD, 3);
+        } else if (selVillage != null) {
+            ry = screen.line(rx, ry,
+                    tf("feudal.selected_village_lvl", "Selected: %s (Lvl %s)",
+                            selVillage.getString("name"), selVillage.getInt("level")),
+                    rw, TEXT);
+            ry = screen.line(rx, ry,
+                    tf("feudal.vassal_slots", "Vassals: %s/%s · Min level %s", curVassals, maxVassals, minLevel),
+                    rw, MUTED);
+            if (selVillage.getBoolean("capital")) {
+                ry = screen.wrapped(rx, ry,
+                        tf("feudal.cannot_vassal_capital", "The kingdom capital cannot become a vassal."),
+                        rw, MUTED, 2);
+            } else if (selVillage.getInt("level") < minLevel) {
+                ry = screen.wrapped(rx, ry, t("feudal.hint_seat_level", minLevel), rw, BAD, 2);
+            } else {
+                ry = screen.wrapped(rx, ry,
+                        tf("feudal.found_vassal_desc",
+                                "Grants autonomy to this village as a loyal vassal paying tribute."),
+                        rw, GOOD, 2);
             }
+            ry += 4;
+            screen.vassalNameBox = new EditBox(screen.font(), rx, ry, rw, 16,
+                    tf("feudal.vassal_name_label", "Vassal name (optional)"));
+            screen.vassalNameBox.setMaxLength(64);
+            screen.vassalNameBox.setValue(screen.vassalName);
+            screen.vassalNameBox.setHint(tf("feudal.vassal_name_label", "Vassal name (optional)"));
+            screen.widget(screen.vassalNameBox);
+            ry += 20;
+
+            UUID vId = selVillage.getUUID("id");
+            boolean canCreate = canDecide && selVillage.getBoolean("canBeVassalCapital");
+            screen.button(rx, ry, rw, tf("feudal.create_vassal", "Found vassal"), b -> {
+                String name = screen.vassalNameBox == null ? "" : screen.vassalNameBox.getValue().strip();
+                screen.vassalName = "";
+                screen.send(new KingdomActionPayload("FEUDAL_VASSAL_CREATE",
+                        Optional.of(vId), Optional.empty(), 0L, name));
+            }, canCreate, canDecide ? t("feudal.hint_seat_level", minLevel) : t("feudal.ruler_only"));
+            ry += 22;
+        }
+        if (ry < screen.bottom() - 14) {
+            screen.wrapped(rx, ry,
+                    tf("feudal.chain_rebellion_hint",
+                            "Note: If a village hits 0 loyalty, all villages under 25 rebel together."),
+                    rw, MUTED, Math.max(1, (screen.bottom() - ry) / 10));
         }
     }
 
-    // ---------------------------------------------------------------- section 1: Vassals & Pacts
+    private static void vassalsManagementSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
+        boolean canDecide = feudal.getBoolean("canDecide");
+        if (feudal.contains("suzerain", Tag.TAG_COMPOUND)) {
+            CompoundTag suz = feudal.getCompound("suzerain");
+            int ly = y;
+            ly = screen.line(x, ly,
+                    t("feudal.suzerain_line", suz.getString("name"), suz.getInt("tributePercent")), w, TITLE);
+            int delta = suz.getInt("loyaltyDelta");
+            String dStr = delta >= 0 ? "+" + delta : Integer.toString(delta);
+            int loyalty = suz.getInt("loyalty");
+            ly = screen.line(x, ly,
+                    tf("feudal.vassal_loyalty_line", "Loyalty: %s/100 (%s/day)", loyalty, dStr),
+                    w, loyalty < 50 ? BAD : GOOD);
+            if (suz.getBoolean("tributeWithheld")) {
+                ly = screen.line(x, ly,
+                        tf("feudal.tribute_halted", "Tribute shipments halted (loyalty below 50)."), w, BAD);
+            } else if (suz.contains("transitAmount")) {
+                ly = screen.line(x, ly,
+                        t("feudal.tribute_transit", coins(suz.getLong("transitAmount"))), w, MUTED);
+            } else {
+                ly = screen.line(x, ly,
+                        tf("feudal.tribute_accrued", "Accrued tribute: %s", coins(suz.getLong("accrued"))), w, MUTED);
+            }
+            if (suz.getInt("rebellionPct") > 0) {
+                ly = screen.line(x, ly,
+                        tf("feudal.rebellion_risk", "Daily uprising risk: %s%%", suz.getInt("rebellionPct")), w, BAD);
+            }
+            boolean canInd = suz.getBoolean("canDeclareIndependence");
+            screen.button(x, screen.bottom() - 18, w, t("feudal.declare_independence"),
+                    b -> screen.send(KingdomActionPayload.of("FEUDAL_INDEPENDENCE_WAR")),
+                    canInd, canDecide ? null : t("feudal.ruler_only"));
+            return;
+        }
 
-    private static void vassalsAndPactsSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
         int lw = w / 2 - 3;
         int rx = x + lw + 6;
         int rw = w - lw - 6;
-        boolean canDecide = feudal.getBoolean("canDecide");
 
-        // Left: Feudal Bonds & Claims
-        screen.text(x, y, t("feudal.bonds_title"), TITLE, lw);
-        int bondH = Math.max(48, screen.bottom() - (y + 11) - 24);
-        var bonds = screen.list(x, y + 11, lw, bondH);
+        var vassals = feudal.getList("vassals", Tag.TAG_COMPOUND);
+        screen.text(x, y, t("feudal.vassals_title"), TITLE, lw);
+        var vList = screen.list(x, y + 11, lw, Math.max(40, screen.bottom() - (y + 11)));
+        CompoundTag sel = findById(vassals, "id", screen.selectedVassal);
+        if (sel == null && !vassals.isEmpty()) {
+            sel = vassals.getCompound(0);
+            screen.selectedVassal = sel.getUUID("id");
+        }
+        if (vassals.isEmpty()) {
+            vList.addWrapped(screen.font(), t("feudal.no_bonds"), MUTED);
+            screen.wrapped(rx, y + 11,
+                    tf("feudal.no_vassals_hint",
+                            "Found a vassal from a level %s+ village in Villages & Loyalty, or offer vassalage in Diplomacy.",
+                            feudal.getInt("minSeatLevel")),
+                    rw, MUTED, 4);
+            return;
+        }
+        for (Tag raw : vassals) {
+            CompoundTag v = (CompoundTag) raw;
+            UUID vId = v.getUUID("id");
+            boolean withheld = v.getBoolean("tributeWithheld");
+            int loy = v.getInt("loyalty");
+            int color = loy < 25 ? BAD : withheld ? 0xFF995500 : GOOD;
+            Component label = withheld
+                    ? tf("feudal.vassal_row_withheld", "%s · %s/100 · %s%% (halted)",
+                            v.getString("name"), loy, v.getInt("tributePercent"))
+                    : tf("feudal.vassal_row_full", "%s · %s/100 · %s%%",
+                            v.getString("name"), loy, v.getInt("tributePercent"));
+            vList.add(label, color, vId.equals(screen.selectedVassal), () -> {
+                screen.selectedVassal = vId;
+                screen.confirmVassalRelease = false;
+                screen.rebuild();
+            });
+        }
+
+        if (sel == null)
+            return;
+        UUID vassalId = sel.getUUID("id");
+        int loy = sel.getInt("loyalty");
+        int delta = sel.getInt("loyaltyDelta");
+        String dStr = delta >= 0 ? "+" + delta : Integer.toString(delta);
+        int pct = sel.getInt("tributePercent");
+        boolean withheld = sel.getBoolean("tributeWithheld");
+        int ry = y;
+        ry = screen.line(rx, ry, Component.literal(sel.getString("name")), rw, TITLE);
+        ry = screen.line(rx, ry,
+                tf("feudal.vassal_loyalty_line", "Loyalty: %s/100 (%s/day)", loy, dStr),
+                rw, loy < 25 ? BAD : withheld ? 0xFF995500 : GOOD);
+        if (withheld) {
+            ry = screen.line(rx, ry,
+                    tf("feudal.vassal_disobedient", "Disobedient (<50): halts tribute & defense"), rw, BAD);
+        }
+        if (sel.getInt("rebellionPct") > 0) {
+            ry = screen.line(rx, ry,
+                    tf("feudal.rebellion_risk", "Daily uprising risk: %s%%", sel.getInt("rebellionPct")), rw, BAD);
+        } else {
+            int pwr = sel.getInt("powerBalanceDelta");
+            String pwrStr = pwr >= 0 ? "+" + pwr : Integer.toString(pwr);
+            ry = screen.line(rx, ry,
+                    tf("feudal.vassal_factors", "Road: %s · Culture: %s · Power: %s",
+                            sel.getBoolean("roadConnected") ? "Yes" : "No",
+                            sel.getBoolean("sameCulture") ? "Same" : "Diff", pwrStr),
+                    rw, MUTED);
+        }
+        ry += 3;
+
+        // Tribute controls: label + [0%] [-5%] [+5%]
+        int btnW = 36;
+        int labelW = rw - btnW * 3 - 6;
+        screen.text(rx, ry + 4, tf("feudal.tribute_rate_label", "Tribute: %s%%", pct), TEXT, labelW);
+        int bx = rx + labelW;
+        screen.button(bx, ry, btnW, Component.literal("0%"),
+                b -> screen.send(new KingdomActionPayload("FEUDAL_VASSAL_TRIBUTE",
+                        Optional.of(vassalId), Optional.empty(), 0L, "")),
+                canDecide && pct != 0, canDecide ? null : t("feudal.ruler_only"));
+        screen.button(bx + btnW + 2, ry, btnW, Component.literal("-5%"),
+                b -> screen.send(new KingdomActionPayload("FEUDAL_VASSAL_TRIBUTE",
+                        Optional.of(vassalId), Optional.empty(), Math.max(0, pct - 5), "")),
+                canDecide && pct > 0, canDecide ? null : t("feudal.ruler_only"));
+        screen.button(bx + 2 * (btnW + 2), ry, btnW, Component.literal("+5%"),
+                b -> screen.send(new KingdomActionPayload("FEUDAL_VASSAL_TRIBUTE",
+                        Optional.of(vassalId), Optional.empty(), Math.min(50, pct + 5), "")),
+                canDecide && pct < 50, canDecide ? null : t("feudal.ruler_only"));
+        ry += 20;
+
+        // Transfer member village (+15 loyalty)
+        ListTag transferable = feudal.getList("transferableVillages", Tag.TAG_COMPOUND);
+        if (!transferable.isEmpty()) {
+            CompoundTag tv = findById(transferable, "id", screen.selectedTransferVillage);
+            if (tv == null) {
+                tv = transferable.getCompound(0);
+                screen.selectedTransferVillage = tv.getUUID("id");
+            }
+            UUID tvId = tv.getUUID("id");
+            int tvIdx = indexOfId(transferable, "id", tvId);
+            UUID nextTv = transferable.getCompound((tvIdx + 1) % transferable.size()).getUUID("id");
+            screen.button(rx, ry, rw,
+                    tf("feudal.transfer_pick", "Village: %s", tv.getString("name")), b -> {
+                        screen.selectedTransferVillage = nextTv;
+                        screen.rebuild();
+                    }, transferable.size() > 1, null);
+            ry += 18;
+            screen.button(rx, ry, rw,
+                    tf("feudal.transfer_village", "Transfer village (+15 loyalty)"),
+                    b -> screen.send(KingdomActionPayload.of("FEUDAL_VASSAL_TRANSFER", vassalId, tvId)),
+                    canDecide, canDecide ? null : t("feudal.ruler_only"));
+        } else {
+            screen.line(rx, ry,
+                    tf("feudal.no_transferable", "No eligible non-capital villages to transfer."), rw, MUTED);
+        }
+
+        // Release vassal (2-click confirm)
+        screen.button(rx, screen.bottom() - 18, rw,
+                t(screen.confirmVassalRelease ? "feudal.confirm_release" : "feudal.release_vassal"), b -> {
+                    if (screen.confirmVassalRelease) {
+                        screen.confirmVassalRelease = false;
+                        screen.selectedVassal = null;
+                        screen.send(KingdomActionPayload.of("FEUDAL_VASSAL_RELEASE", vassalId));
+                    } else {
+                        screen.confirmVassalRelease = true;
+                        screen.rebuild();
+                    }
+                }, canDecide, canDecide ? null : t("feudal.ruler_only"));
+    }
+
+    // ---------------------------------------------------------------- Diplomacy -> Realms & Pacts pane
+
+    static void diplomacyAgreementsPane(KingdomScreen screen, CompoundTag feudal, CompoundTag selectedRealm,
+            int rx, int ry, int rw) {
+        boolean feudalOn = feudal.getBoolean("enabled");
+        boolean canDecide = feudal.getBoolean("canDecide");
         boolean hasSuz = feudal.contains("suzerain", Tag.TAG_COMPOUND);
+        UUID focus = screen.view.getUUID("focus");
+
+        if (selectedRealm != null && !selectedRealm.getUUID("id").equals(focus)) {
+            UUID targetId = selectedRealm.getUUID("id");
+            boolean isAlly = selectedRealm.contains("pactUntil");
+            boolean isVassal = selectedRealm.getBoolean("ourVassal");
+            boolean isSuz = selectedRealm.getBoolean("ourSuzerain");
+            String relStr = selectedRealm.contains("relation")
+                    ? Integer.toString(selectedRealm.getInt("relation")) : "?";
+            ry = screen.line(rx, ry, t("feudal.target_realm", selectedRealm.getString("name"), relStr), rw, TITLE);
+            if (feudalOn) {
+                int halfBtn = (rw - 2) / 2;
+                int defaultPct = feudal.getInt("defaultTributePercent");
+                if (isAlly) {
+                    screen.button(rx, ry, halfBtn,
+                            t(screen.confirmPactBreak ? "feudal.confirm_break_pact" : "feudal.break_pact"), b -> {
+                                if (screen.confirmPactBreak) {
+                                    screen.confirmPactBreak = false;
+                                    screen.send(KingdomActionPayload.of("FEUDAL_PACT_BREAK", targetId));
+                                } else {
+                                    screen.confirmPactBreak = true;
+                                    screen.rebuild();
+                                }
+                            }, canDecide, canDecide ? null : t("feudal.ruler_only"));
+                } else {
+                    screen.button(rx, ry, halfBtn, t("feudal.propose_pact"),
+                            b -> screen.send(KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", targetId)),
+                            canDecide && !hasSuz && !isVassal && !isSuz,
+                            canDecide ? null : t("feudal.ruler_only"));
+                }
+                screen.button(rx + halfBtn + 2, ry, rw - halfBtn - 2, t("feudal.offer_vassal"),
+                        b -> screen.send(KingdomActionPayload.of(
+                                "FEUDAL_OFFER_VASSALAGE", targetId, null, defaultPct)),
+                        canDecide && !hasSuz && !isVassal && !isSuz,
+                        canDecide ? null : t("feudal.ruler_only"));
+                ry += 18;
+                screen.button(rx, ry, rw, t("feudal.request_protection"),
+                        b -> screen.send(KingdomActionPayload.of(
+                                "FEUDAL_REQUEST_PROTECTION", targetId, null, defaultPct)),
+                        canDecide && !hasSuz && !isVassal && !isSuz
+                                && screen.view.getList("wars", Tag.TAG_COMPOUND).isEmpty(),
+                        canDecide ? null : t("feudal.ruler_only"));
+                ry += 20;
+            }
+        }
+
+        screen.text(rx, ry, t("feudal.bonds_title"), TITLE, rw);
+        ry += 11;
+        int listH = Math.max(24, screen.bottom() - ry);
+        var bonds = screen.list(rx, ry, rw, listH);
+        if (!feudalOn) {
+            bonds.addWrapped(screen.font(), t("feudal.disabled"), MUTED);
+            return;
+        }
         if (hasSuz) {
             CompoundTag suz = feudal.getCompound("suzerain");
             bonds.addWrapped(screen.font(), t("feudal.suzerain_line", suz.getString("name"),
                     suz.getInt("tributePercent")), TITLE);
-            if (suz.contains("transitAmount")) {
-                bonds.addWrapped(screen.font(), t("feudal.tribute_transit", coins(suz.getLong("transitAmount"))),
-                        MUTED);
-            }
         }
         if (feudal.contains("reparation", Tag.TAG_COMPOUND)) {
             CompoundTag rep = feudal.getCompound("reparation");
             bonds.addWrapped(screen.font(), t("feudal.reparation_line", coins(rep.getLong("remaining")),
                     rep.getString("beneficiaryName")), BAD);
         }
-        var vassals = feudal.getList("vassals", Tag.TAG_COMPOUND);
-        for (Tag raw : vassals) {
+        for (Tag raw : feudal.getList("vassals", Tag.TAG_COMPOUND)) {
             CompoundTag v = (CompoundTag) raw;
-            UUID vId = v.getUUID("id");
-            boolean sel = "VASSAL".equals(screen.selectedRelationKind) && vId.equals(screen.selectedRelationTarget);
-            bonds.add(t("feudal.vassal_row", v.getString("name"), v.getInt("tributePercent")), GOOD, sel, () -> {
-                screen.selectedRelationKind = "VASSAL";
-                screen.selectedRelationTarget = vId;
-                screen.confirmVassalRelease = false;
-                screen.confirmPactBreak = false;
-                screen.rebuild();
-            });
+            bonds.addWrapped(screen.font(),
+                    t("feudal.vassal_row", v.getString("name"), v.getInt("tributePercent")),
+                    v.getBoolean("tributeWithheld") ? BAD : GOOD);
         }
-        var pacts = feudal.getList("pacts", Tag.TAG_COMPOUND);
-        for (Tag raw : pacts) {
+        for (Tag raw : feudal.getList("pacts", Tag.TAG_COMPOUND)) {
             CompoundTag p = (CompoundTag) raw;
-            UUID aId = p.getUUID("allyId");
-            boolean sel = "PACT".equals(screen.selectedRelationKind) && aId.equals(screen.selectedRelationTarget);
-            bonds.add(t("feudal.pact_row", p.getString("allyName"), p.getLong("expiresDay")), 0xFF1F4E79, sel, () -> {
-                screen.selectedRelationKind = "PACT";
-                screen.selectedRelationTarget = aId;
-                screen.confirmVassalRelease = false;
-                screen.confirmPactBreak = false;
-                screen.rebuild();
-            });
+            bonds.addWrapped(screen.font(),
+                    t("feudal.pact_row", p.getString("allyName"), p.getLong("expiresDay")), 0xFF1F4E79);
         }
-        var claims = feudal.getList("claims", Tag.TAG_COMPOUND);
-        for (Tag raw : claims) {
+        for (Tag raw : feudal.getList("claims", Tag.TAG_COMPOUND)) {
             CompoundTag c = (CompoundTag) raw;
             bonds.addWrapped(screen.font(),
                     c.getBoolean("outgoing")
@@ -224,102 +434,30 @@ final class KingdomFeudalTabs {
         if (bonds.rows.isEmpty()) {
             bonds.addWrapped(screen.font(), t("feudal.no_bonds"), MUTED);
         }
+    }
 
-        int btnY = screen.bottom() - 18;
-        if (hasSuz) {
-            boolean canInd = feudal.getCompound("suzerain").getBoolean("canDeclareIndependence");
-            screen.button(x, btnY, lw, t("feudal.declare_independence"),
-                    b -> screen.send(KingdomActionPayload.of("FEUDAL_INDEPENDENCE_WAR")),
-                    canInd, canDecide ? null : t("feudal.ruler_only"));
-        } else {
-            int halfBtn = (lw - 2) / 2;
-            boolean vasSel = "VASSAL".equals(screen.selectedRelationKind) && screen.selectedRelationTarget != null;
-            boolean pactSel = "PACT".equals(screen.selectedRelationKind) && screen.selectedRelationTarget != null;
-            UUID relTarget = screen.selectedRelationTarget;
-            screen.button(x, btnY, halfBtn,
-                    t(screen.confirmVassalRelease ? "feudal.confirm_release" : "feudal.release_vassal"), b -> {
-                        if (screen.confirmVassalRelease) {
-                            screen.confirmVassalRelease = false;
-                            screen.selectedRelationKind = "";
-                            screen.selectedRelationTarget = null;
-                            screen.send(KingdomActionPayload.of("FEUDAL_VASSAL_RELEASE", relTarget));
-                        } else {
-                            screen.confirmVassalRelease = true;
-                            screen.rebuild();
-                        }
-                    }, canDecide && vasSel, canDecide ? null : t("feudal.ruler_only"));
-            screen.button(x + halfBtn + 2, btnY, lw - halfBtn - 2,
-                    t(screen.confirmPactBreak ? "feudal.confirm_break_pact" : "feudal.break_pact"), b -> {
-                        if (screen.confirmPactBreak) {
-                            screen.confirmPactBreak = false;
-                            screen.selectedRelationKind = "";
-                            screen.selectedRelationTarget = null;
-                            screen.send(KingdomActionPayload.of("FEUDAL_PACT_BREAK", relTarget));
-                        } else {
-                            screen.confirmPactBreak = true;
-                            screen.rebuild();
-                        }
-                    }, canDecide && pactSel, canDecide ? null : t("feudal.ruler_only"));
-        }
+    // ---------------------------------------------------------------- Diplomacy -> Inbox & Villages
 
-        // Right: Proposals & Diplomatic Inbox
-        UUID focus = screen.view.getUUID("focus");
-        List<CompoundTag> others = new ArrayList<>();
-        for (Tag raw : screen.view.getList("kingdoms", Tag.TAG_COMPOUND)) {
-            CompoundTag k = (CompoundTag) raw;
-            if (!k.getUUID("id").equals(focus) && k.getBoolean("active"))
-                others.add(k);
-        }
-        int ry = y;
-        UUID targetId = null;
-        if (!others.isEmpty()) {
-            int idx = 0;
-            for (int i = 0; i < others.size(); i++) {
-                if (others.get(i).getUUID("id").equals(screen.enemyKingdom)) {
-                    idx = i;
-                    break;
-                }
-            }
-            CompoundTag target = others.get(idx);
-            targetId = target.getUUID("id");
-            screen.enemyKingdom = targetId;
-            int nextIdx = (idx + 1) % others.size();
-            String relStr = target.contains("relation") ? Integer.toString(target.getInt("relation")) : "?";
-            screen.button(rx, ry, rw, t("feudal.target_realm", target.getString("name"), relStr), b -> {
-                screen.enemyKingdom = others.get(nextIdx).getUUID("id");
-                screen.rebuild();
-            }, others.size() > 1, null);
-        } else {
-            screen.button(rx, ry, rw, t("feudal.no_realms"), b -> {}, false, null);
-        }
-        ry += 19;
-        int halfBtn = (rw - 2) / 2;
-        UUID chosen = targetId;
-        int defaultPct = feudal.getInt("defaultTributePercent");
-        screen.button(rx, ry, halfBtn, t("feudal.propose_pact"),
-                b -> screen.send(KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", chosen)),
-                canDecide && chosen != null && !hasSuz, canDecide ? null : t("feudal.ruler_only"));
-        screen.button(rx + halfBtn + 2, ry, rw - halfBtn - 2, t("feudal.offer_vassal"),
-                b -> screen.send(KingdomActionPayload.of("FEUDAL_OFFER_VASSALAGE", chosen, null, defaultPct)),
-                canDecide && chosen != null && !hasSuz, canDecide ? null : t("feudal.ruler_only"));
-        ry += 18;
-        screen.button(rx, ry, rw, t("feudal.request_protection"),
-                b -> screen.send(KingdomActionPayload.of("FEUDAL_REQUEST_PROTECTION", chosen, null, defaultPct)),
-                canDecide && chosen != null && !hasSuz && !screen.view.contains("war"),
-                canDecide ? null : t("feudal.ruler_only"));
-        ry += 20;
+    static void diplomacyInboxSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
+        int lw = w / 2 - 3;
+        int rx = x + lw + 6;
+        int rw = w - lw - 6;
+        boolean canDecide = feudal.getBoolean("canDecide");
+        boolean ruler = screen.view.getBoolean("isRuler");
 
+        // Left: Diplomatic proposals inbox
         var proposals = feudal.getList("proposals", Tag.TAG_COMPOUND);
-        screen.text(rx, ry, t("feudal.inbox_title", proposals.size()), TITLE, rw);
-        ry += 11;
-        int inboxH = Math.max(24, screen.bottom() - 21 - ry);
-        var inbox = screen.list(rx, ry, rw, inboxH);
+        screen.text(x, y, t("feudal.inbox_title", proposals.size()), TITLE, lw);
+        int inboxH = Math.max(40, screen.bottom() - (y + 11) - 22);
+        var inbox = screen.list(x, y + 11, lw, inboxH);
         CompoundTag selProp = findById(proposals, "id", screen.selectedProposal);
         if (selProp == null && !proposals.isEmpty()) {
             selProp = proposals.getCompound(0);
             screen.selectedProposal = selProp.getUUID("id");
         }
-        if (proposals.isEmpty()) {
+        if (!feudal.getBoolean("enabled")) {
+            inbox.addWrapped(screen.font(), t("feudal.disabled"), MUTED);
+        } else if (proposals.isEmpty()) {
             inbox.addWrapped(screen.font(), t("feudal.no_proposals"), MUTED);
         } else {
             for (Tag raw : proposals) {
@@ -334,26 +472,86 @@ final class KingdomFeudalTabs {
             }
         }
         UUID propId = selProp == null ? null : selProp.getUUID("id");
-        screen.button(rx, btnY, halfBtn, t("accept"),
-                b -> {
-                    screen.selectedProposal = null;
-                    screen.send(KingdomActionPayload.of("FEUDAL_PROPOSAL_ACCEPT", propId));
-                }, canDecide && propId != null, canDecide ? null : t("feudal.ruler_only"));
-        screen.button(rx + halfBtn + 2, btnY, rw - halfBtn - 2, t("refuse"),
-                b -> {
-                    screen.selectedProposal = null;
-                    screen.send(KingdomActionPayload.of("FEUDAL_PROPOSAL_REFUSE", propId));
-                }, canDecide && propId != null, canDecide ? null : t("feudal.ruler_only"));
+        int halfBtn = (lw - 2) / 2;
+        screen.button(x, screen.bottom() - 18, halfBtn, t("accept"), b -> {
+            screen.selectedProposal = null;
+            screen.send(KingdomActionPayload.of("FEUDAL_PROPOSAL_ACCEPT", propId));
+        }, canDecide && propId != null, canDecide ? null : t("feudal.ruler_only"));
+        screen.button(x + halfBtn + 2, screen.bottom() - 18, lw - halfBtn - 2, t("refuse"), b -> {
+            screen.selectedProposal = null;
+            screen.send(KingdomActionPayload.of("FEUDAL_PROPOSAL_REFUSE", propId));
+        }, canDecide && propId != null, canDecide ? null : t("feudal.ruler_only"));
+
+        // Right: Village join applications + nearby independent village
+        int ry = y;
+        if (ruler) {
+            screen.text(rx, ry, t("applications"), TITLE, rw);
+            ry += 11;
+            var requests = screen.list(rx, ry, rw, 44);
+            for (Tag tag : screen.view.getList("requests", Tag.TAG_COMPOUND)) {
+                CompoundTag r = (CompoundTag) tag;
+                UUID village = r.getUUID("village");
+                requests.add(r.getBoolean("npc") ? t("application_npc", r.getString("name"))
+                                                 : t("application_player", r.getString("name"), r.getString("from")),
+                        TEXT, village.equals(screen.selectedRequest), () -> {
+                            screen.selectedRequest = village;
+                            screen.rebuild();
+                        });
+            }
+            if (requests.rows.isEmpty())
+                requests.add(t("no_applications"), MUTED, false, null);
+            ry += 46;
+            UUID request = screen.selectedRequest;
+            int rHalf = (rw - 2) / 2;
+            screen.button(rx, ry, rHalf, t("accept"),
+                    b -> screen.send(KingdomActionPayload.of("ACCEPT", request)),
+                    request != null, t("select_application"));
+            screen.button(rx + rHalf + 2, ry, rw - rHalf - 2, t("refuse"),
+                    b -> screen.send(KingdomActionPayload.of("REFUSE", request)),
+                    request != null, t("select_application"));
+            ry += 22;
+        }
+        KingdomCoreTabs.nearbyVillage(screen, rx, ry, rw);
     }
 
-    // ---------------------------------------------------------------- section 2: Peace Table
+    // ---------------------------------------------------------------- Diplomacy -> Peace Table (Multi-War)
 
-    private static void peaceTableSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
-        if (!feudal.contains("peaceTable", Tag.TAG_COMPOUND)) {
+    static void peaceTableSection(KingdomScreen screen, CompoundTag feudal, int x, int y, int w) {
+        if (!feudal.getBoolean("enabled")) {
+            screen.wrapped(x, y, t("feudal.disabled"), w, MUTED, 3);
+            return;
+        }
+        ListTag tables = feudal.getList("peaceTables", Tag.TAG_COMPOUND);
+        if (tables.isEmpty() && feudal.contains("peaceTable", Tag.TAG_COMPOUND)) {
+            tables = new ListTag();
+            tables.add(feudal.getCompound("peaceTable"));
+        }
+        if (tables.isEmpty()) {
             screen.wrapped(x, y, t("feudal.peace_idle"), w, MUTED, 3);
             return;
         }
-        CompoundTag pt = feudal.getCompound("peaceTable");
+
+        CompoundTag pt = findById(tables, "warId", screen.selectedPeaceWar);
+        if (pt == null) {
+            pt = tables.getCompound(0);
+            screen.selectedPeaceWar = pt.getUUID("warId");
+        }
+        UUID warId = pt.getUUID("warId");
+        int wIdx = indexOfId(tables, "warId", warId);
+        int wy = y;
+        if (tables.size() > 1) {
+            UUID nextWar = tables.getCompound((wIdx + 1) % tables.size()).getUUID("warId");
+            screen.button(x, wy, w,
+                    tf("feudal.peace_war_switch", "War %s/%s: %s", wIdx + 1, tables.size(),
+                            pt.getString("opponentName")),
+                    b -> {
+                        screen.selectedPeaceWar = nextWar;
+                        screen.selectedCededVillage = null;
+                        screen.rebuild();
+                    }, true, null);
+            wy += 19;
+        }
+
         boolean canDecide = feudal.getBoolean("canDecide");
         UUID ourId = screen.view.getUUID("focus");
         UUID oppId = pt.getUUID("opponentId");
@@ -362,7 +560,7 @@ final class KingdomFeudalTabs {
         int lw = w / 2 - 3;
         int rx = x + lw + 6;
         int rw = w - lw - 6;
-        int ly = y;
+        int ly = wy;
 
         Component header = pt.getBoolean("independenceWar")
                 ? t("feudal.peace_header_ind", oppName)
@@ -411,12 +609,11 @@ final class KingdomFeudalTabs {
             int pw = (lw - 4) / 3;
             for (int i = 0; i < presets.length; i++) {
                 long preset = presets[i];
-                screen.button(x + i * (pw + 2), ly, pw, Component.literal(coins(preset)),
-                        b -> {
-                            screen.peaceAmount = Long.toString(preset);
-                            if (screen.peaceAmountBox != null)
-                                screen.peaceAmountBox.setValue(screen.peaceAmount);
-                        }, true, null);
+                screen.button(x + i * (pw + 2), ly, pw, Component.literal(coins(preset)), b -> {
+                    screen.peaceAmount = Long.toString(preset);
+                    if (screen.peaceAmountBox != null)
+                        screen.peaceAmountBox.setValue(screen.peaceAmount);
+                }, true, null);
             }
             ly += 19;
             ly = screen.line(x, ly, t("feudal.reparations_hint", coins(hintCap)), lw, MUTED);
@@ -453,7 +650,7 @@ final class KingdomFeudalTabs {
             screen.widget(screen.peaceAmountBox);
             ly += 19;
             long parsed = parseLongSafe(screen.peaceAmount);
-            amountArg = parsed <= 0L ? feudal.getInt("defaultTributePercent") : Math.clamp(parsed, 10L, 50L);
+            amountArg = parsed <= 0L ? feudal.getInt("defaultTributePercent") : Math.clamp(parsed, 0L, 50L);
             boolean eligible = screen.peaceWeBenefit
                     ? pt.getBoolean("canDemandVassal")
                     : pt.getBoolean("canSubmitAsVassal");
@@ -467,15 +664,16 @@ final class KingdomFeudalTabs {
         final UUID fBen = "WHITE_PEACE".equals(term) ? null : beneficiary;
         final UUID fCeded = cededVillage;
         final long fStaticAmount = amountArg;
+        final String payloadTerm = term + "|" + warId;
         screen.button(x, screen.bottom() - 18, lw, t("feudal.send_peace_terms"), b -> {
             long val = screen.peaceAmountBox != null ? parseLongSafe(screen.peaceAmountBox.getValue()) : fStaticAmount;
             screen.send(new KingdomActionPayload("FEUDAL_PEACE_PROPOSE",
-                    Optional.ofNullable(fBen), Optional.ofNullable(fCeded), Math.max(0L, val), term));
+                    Optional.ofNullable(fBen), Optional.ofNullable(fCeded), Math.max(0L, val), payloadTerm));
         }, canDecide && paramsValid, canDecide ? null : t("feudal.ruler_only"));
 
-        // Right: Pending Treaty
-        screen.text(rx, y, t("feudal.pending_treaty_title"), TITLE, rw);
-        var pendingList = screen.list(rx, y + 11, rw, Math.max(40, screen.bottom() - (y + 11) - 24));
+        // Right: Pending Treaty (+ simple peace offer accept if present for this war)
+        screen.text(rx, wy, t("feudal.pending_treaty_title"), TITLE, rw);
+        var pendingList = screen.list(rx, wy + 11, rw, Math.max(40, screen.bottom() - (wy + 11) - 24));
         if (pt.contains("pending", Tag.TAG_COMPOUND)) {
             CompoundTag p = pt.getCompound("pending");
             String pKind = p.getString("kind");
@@ -495,20 +693,30 @@ final class KingdomFeudalTabs {
             if (fromOpp) {
                 int halfBtn = (rw - 2) / 2;
                 screen.button(rx, screen.bottom() - 18, halfBtn, t("feudal.accept_terms"),
-                        b -> screen.send(KingdomActionPayload.of("FEUDAL_PEACE_ACCEPT")),
+                        b -> screen.send(KingdomActionPayload.of("FEUDAL_PEACE_ACCEPT", warId)),
                         canDecide, canDecide ? null : t("feudal.ruler_only"));
                 screen.button(rx + halfBtn + 2, screen.bottom() - 18, rw - halfBtn - 2, t("feudal.refuse_terms"),
-                        b -> screen.send(KingdomActionPayload.of("FEUDAL_PEACE_REFUSE")),
+                        b -> screen.send(KingdomActionPayload.of("FEUDAL_PEACE_REFUSE", warId)),
                         canDecide, canDecide ? null : t("feudal.ruler_only"));
             } else {
                 pendingList.addWrapped(screen.font(), t("feudal.waiting_opponent"), MUTED);
             }
         } else {
-            pendingList.addWrapped(screen.font(), t("feudal.no_pending_treaty"), MUTED);
+            CompoundTag warTag = findById(screen.view.getList("wars", Tag.TAG_COMPOUND), "id", warId);
+            if (warTag != null && warTag.getBoolean("peaceOffered")) {
+                pendingList.addWrapped(screen.font(), t("peace_was_offered", warTag.getString("defender")), GOOD);
+                if (canDecide && warTag.getBoolean("attacking")) {
+                    screen.button(rx, screen.bottom() - 18, rw, t("accept_peace"),
+                            b -> screen.send(KingdomActionPayload.of("PEACE", oppId)),
+                            true, null);
+                }
+            } else {
+                pendingList.addWrapped(screen.font(), t("feudal.no_pending_treaty"), MUTED);
+            }
         }
     }
 
-    private static CompoundTag findById(ListTag list, String field, UUID id) {
+    static CompoundTag findById(ListTag list, String field, UUID id) {
         if (id == null)
             return null;
         for (Tag raw : list) {
@@ -519,7 +727,7 @@ final class KingdomFeudalTabs {
         return null;
     }
 
-    private static int indexOfId(ListTag list, String field, UUID id) {
+    static int indexOfId(ListTag list, String field, UUID id) {
         for (int i = 0; i < list.size(); i++) {
             CompoundTag t = list.getCompound(i);
             if (t.hasUUID(field) && id.equals(t.getUUID(field)))

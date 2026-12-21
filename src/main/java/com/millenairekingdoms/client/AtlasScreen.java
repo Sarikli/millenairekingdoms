@@ -50,6 +50,18 @@ final class AtlasScreen extends Screen {
     static Component t(String key, Object... args) {
         return ClientText.component("millenairekingdoms.atlas." + key, args);
     }
+    private static Component tf(String key, String fallback, Object... args) {
+        return ClientText.numbers(Component.translatableWithFallback("millenairekingdoms.atlas." + key, fallback, args));
+    }
+    private static void fillDiagonalSquare(GuiGraphics g, int x0, int y0, int size,
+            int topLeftColor, int bottomRightColor) {
+        g.fill(x0, y0, x0 + size, y0 + size, bottomRightColor);
+        for (int row = 0; row < size; row++) {
+            int split = size - row;
+            if (split > 0)
+                g.fill(x0, y0 + row, x0 + split, y0 + row + 1, topLeftColor);
+        }
+    }
     void refresh() {
         generation++;
         queue.clear();
@@ -323,10 +335,19 @@ final class AtlasScreen extends Screen {
             line(info.getBoolean("war") ? t("war", info.getString("opponent")) : t("peace"));
             if (info.contains("suzerainName")) {
                 line(t("suzerain", info.getString("suzerainName"), info.getInt("tributePercent")));
+                int loy = info.getInt("vassalLoyalty");
+                line(info.getBoolean("tributeWithheld")
+                        ? tf("vassal_loyalty_withheld", "Loyalty: %s/100 (tribute halted)", loy)
+                        : tf("vassal_loyalty", "Loyalty: %s/100", loy));
             }
             for (var raw : info.getList("vassals", 10)) {
                 var v = (CompoundTag) raw;
-                line(t("vassal_entry", v.getString("vassalName"), v.getInt("tributePercent")));
+                int loy = v.getInt("vassalLoyalty");
+                line(v.getBoolean("tributeWithheld")
+                        ? tf("vassal_entry_withheld", "%s (%s%% · %s/100 halted)",
+                                v.getString("vassalName"), v.getInt("tributePercent"), loy)
+                        : tf("vassal_entry_loyalty", "%s (%s%% · %s/100)",
+                                v.getString("vassalName"), v.getInt("tributePercent"), loy));
             }
             for (var raw : info.getList("pacts", 10)) {
                 var p = (CompoundTag) raw;
@@ -436,13 +457,21 @@ final class AtlasScreen extends Screen {
         for (var site : visible) {
             int x = Math.round(sx(site.getInt("x"))), y = Math.round(sy(site.getInt("z"))),
                 color = site.getInt("politicalColor");
+            boolean hasSuzerain = site.contains("suzerainColor", net.minecraft.nbt.Tag.TAG_INT);
+            int suzColor = hasSuzerain ? site.getInt("suzerainColor") : color;
             boolean capital = site.getBoolean("capital"), selected = site.getUUID("id").equals(selectedVillage);
-            if (zoom < .025 && !capital && !selected)
-                g.fill(x - 3, y - 3, x + 3, y + 3, color);
-            else {
+            if (zoom < .025 && !capital && !selected) {
+                if (hasSuzerain)
+                    fillDiagonalSquare(g, x - 3, y - 3, 6, suzColor, color);
+                else
+                    g.fill(x - 3, y - 3, x + 3, y + 3, color);
+            } else {
                 if (selected)
                     g.renderOutline(x - 12, y - 12, 24, 24, 0xFFFFFFFF);
-                g.fill(x - 10, y - 10, x + 10, y + 10, color);
+                if (hasSuzerain)
+                    fillDiagonalSquare(g, x - 10, y - 10, 20, suzColor, color);
+                else
+                    g.fill(x - 10, y - 10, x + 10, y + 10, color);
                 g.renderOutline(x - 10, y - 10, 20, 20, 0xFF1C1915);
                 var icon = ResourceLocation.tryParse(site.getString("icon"));
                 g.renderItem(new ItemStack(icon != null && BuiltInRegistries.ITEM.containsKey(icon)
@@ -499,15 +528,21 @@ final class AtlasScreen extends Screen {
         if (rows != null)
             rows.render(g, font, mx, my);
         var hovered = hover(mx, my);
-        if (hovered != null)
-            g.renderTooltip(font,
-                    List.of(com.millenairekingdoms.localization.PublicText.of("%s", hovered.getString("name")),
-                            hovered.hasUUID("kingdom") ? Component.literal(hovered.getString("kingdomName"))
-                                                                 .withColor(hovered.getInt("politicalColor"))
-                                                       : t("independent"),
-                            com.millenairekingdoms.localization.PublicText.of("%s", hovered.getString("typeName")),
-                            t(hovered.getBoolean("capital") ? "capital_marker" : "village_marker")),
-                    Optional.empty(), mx, my);
+        if (hovered != null) {
+            List<Component> tip = new ArrayList<>();
+            tip.add(com.millenairekingdoms.localization.PublicText.of("%s", hovered.getString("name")));
+            tip.add(hovered.hasUUID("kingdom")
+                    ? Component.literal(hovered.getString("kingdomName")).withColor(hovered.getInt("politicalColor"))
+                    : t("independent"));
+            if (hovered.contains("suzerainName")) {
+                tip.add(tf("vassal_of", "Vassal of %s (Loyalty %s/100)",
+                        hovered.getString("suzerainName"), hovered.getInt("vassalLoyalty"))
+                        .copy().withColor(hovered.getInt("suzerainColor")));
+            }
+            tip.add(com.millenairekingdoms.localization.PublicText.of("%s", hovered.getString("typeName")));
+            tip.add(t(hovered.getBoolean("capital") ? "capital_marker" : "village_marker"));
+            g.renderTooltip(font, tip, Optional.empty(), mx, my);
+        }
     }
     @Override
     public boolean mouseClicked(double x, double y, int button) {

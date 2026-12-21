@@ -99,6 +99,11 @@ public final class KingdomScreens {
         var war = data.activeWar(focus.id());
         if (war != null)
             view.put("war", war(level, data, war, focus));
+        ListTag warsList = new ListTag();
+        data.activeWars(focus.id()).stream()
+                .sorted(Comparator.comparing(KingdomSavedData.War::id))
+                .forEach(w -> warsList.add(war(level, data, w, focus)));
+        view.put("wars", warsList);
         view.put("rights", rights(player, data, focus, isRuler));
         view.put("construction", RoyalConstructionView.build(player, focus.id()));
         view.put("shipments", RoyalShipmentView.build(player, focus.id()));
@@ -236,6 +241,8 @@ public final class KingdomScreens {
         e.putString("attacker", data.kingdom(war.attackerKingdom()).name());
         e.putString("defender", data.kingdom(war.defenderKingdom()).name());
         e.putBoolean("attacking", war.attackerKingdom().equals(focus.id()));
+        e.putUUID("opponentId",
+                war.attackerKingdom().equals(focus.id()) ? war.defenderKingdom() : war.attackerKingdom());
         var clock = data.warClock(war.id());
         if (clock != null) {
             e.putLong("startDay", clock.startDay());
@@ -296,25 +303,35 @@ public final class KingdomScreens {
                 isRuler ? TreasuryService.problemComponent(player)
                         : why("ruler_treasury", "Only the ruler takes coins from the treasury."),
                 level);
-        var order = data.orderOf(focus.id());
-        if (order != null) {
+        var ordersSorted = data.ordersOf(focus.id()).stream()
+                .sorted(Comparator.comparingLong(KingdomSavedData.RaidOrder::issuedGameTime)
+                        .thenComparing(KingdomSavedData.RaidOrder::id))
+                .toList();
+        ListTag ordersList = new ListTag();
+        for (var ord : ordersSorted) {
             CompoundTag o = new CompoundTag();
-            Village target = PoliticsService.village(level, order.target());
-            o.putString("target", target == null ? order.target().toString() : PoliticsService.name(target));
-            if (order.source() != null) {
-                Village source = PoliticsService.village(level, order.source());
+            o.putUUID("id", ord.id());
+            o.putUUID("targetId", ord.target());
+            Village target = PoliticsService.village(level, ord.target());
+            o.putString("target", target == null ? ord.target().toString() : PoliticsService.name(target));
+            if (ord.source() != null) {
+                o.putUUID("sourceId", ord.source());
+                Village source = PoliticsService.village(level, ord.source());
                 o.putString("source", source == null ? "?" : PoliticsService.name(source));
             }
-            String waiting = RaidOrderService.waitingReason(order.id());
+            String waiting = RaidOrderService.waitingReason(ord.id());
             if (waiting != null)
                 o.putString("waiting", waiting);
-            o.putLong("expiresIn", Math.max(0, order.expiresGameTime() - level.getGameTime()));
-            o.putBoolean("npc", order.byNpc());
-            o.putBoolean("autoResolve", order.autoResolve());
-            if (order.quotedCost() > 0)
-                o.putLong("quotedCost", order.quotedCost());
-            e.put("order", o);
+            o.putLong("expiresIn", Math.max(0, ord.expiresGameTime() - level.getGameTime()));
+            o.putBoolean("npc", ord.byNpc());
+            o.putBoolean("autoResolve", ord.autoResolve());
+            if (ord.quotedCost() > 0)
+                o.putLong("quotedCost", ord.quotedCost());
+            ordersList.add(o);
         }
+        e.put("orders", ordersList);
+        if (!ordersList.isEmpty())
+            e.put("order", ordersList.getCompound(0).copy());
         return e;
     }
     private static void put(CompoundTag e, String key, Component problem, ServerLevel level) {
@@ -417,7 +434,7 @@ public final class KingdomScreens {
                     e.putInt("raiders", Military.availableRaiders(v));
                     e.putInt("strength", v.getVillageRaidingStrength());
                     e.putBoolean("carries", Military.carriesRaids(v));
-                    e.putBoolean("busy", Military.busy(v));
+                    e.putBoolean("busy", Military.busy(v) || data.sourceBusy(v.getId().uuid()));
                     e.putInt("x", v.getCenter().getX());
                     e.putInt("z", v.getCenter().getZ());
                     list.add(e);

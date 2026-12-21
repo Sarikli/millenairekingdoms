@@ -1187,6 +1187,24 @@ public final class FeudalGameTests {
                             .anyMatch(t -> vas.id().equals(((CompoundTag) t).getUUID("vassal"))
                                     && suz.id().equals(((CompoundTag) t).getUUID("suzerain"))),
                     "ATLAS view must list active vassal-suzerain links");
+            var settlements = atlasAfter.getList("settlements", 10);
+            CompoundTag suzSite = null;
+            CompoundTag vasSite = null;
+            for (var raw : settlements) {
+                CompoundTag st = (CompoundTag) raw;
+                if (suzCap.getId().uuid().equals(st.getUUID("id")))
+                    suzSite = st;
+                else if (vasCap.getId().uuid().equals(st.getUUID("id")))
+                    vasSite = st;
+            }
+            h.assertTrue(suzSite != null && vasSite != null
+                            && !suzSite.contains("suzerainColor")
+                            && suz.id().equals(vasSite.getUUID("suzerain"))
+                            && suz.name().equals(vasSite.getString("suzerainName"))
+                            && vasSite.getInt("suzerainColor") == suzSite.getInt("politicalColor")
+                            && vasSite.getInt("vassalLoyalty") == FeudalConfig.Settings.DEFAULT.vassalDefaultLoyalty()
+                            && !vasSite.getBoolean("tributeWithheld"),
+                    "Vassal settlement in ATLAS view must carry suzerain metadata and color for diagonal marker");
 
             var vasInfo = AtlasViews.build(observer, new ChronicleRequestPayload(UUID.randomUUID(), 1, "INFO",
                     Optional.of(vas.id()), "", 0, Long.MAX_VALUE, Optional.empty(), "",

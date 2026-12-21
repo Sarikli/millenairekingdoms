@@ -54,6 +54,7 @@ public final class RoyalFeudalView {
         out.putBoolean("isRuler", isRuler);
         out.putBoolean("canDecide", canDecide);
         out.putInt("minSeatLevel", cfg.vassalMinCapitalLevel());
+        out.putInt("maxVassals", cfg.maxVassalsPerSuzerain());
         out.putInt("defaultTributePercent", cfg.vassalDefaultTributePercent());
         out.putInt("taxReliefDays", cfg.taxReliefDurationDays());
 
@@ -92,9 +93,16 @@ public final class RoyalFeudalView {
             out.put("proposals", proposals);
         }
 
-        War activeWar = data.activeWar(kingdomId);
-        if (activeWar != null) {
-            out.put("peaceTable", buildPeaceTable(level, data, feudal, kingdomId, gross, activeWar, cfg));
+        List<War> activeWars = data.activeWars(kingdomId).stream()
+                .sorted(Comparator.comparing(War::id))
+                .toList();
+        ListTag peaceTables = new ListTag();
+        for (War w : activeWars) {
+            peaceTables.add(buildPeaceTable(level, data, feudal, kingdomId, gross, w, cfg));
+        }
+        out.put("peaceTables", peaceTables);
+        if (!peaceTables.isEmpty()) {
+            out.put("peaceTable", peaceTables.getCompound(0).copy());
         }
         return out;
     }
@@ -158,7 +166,10 @@ public final class RoyalFeudalView {
             suz.putInt("tributePercent", contract.tributePercent());
             suz.putLong("startDay", contract.startDay());
             suz.putLong("accrued", feudal.tributeAccrued(kingdomId));
+            VassalService.VassalLoyaltyBreakdown sbd = VassalService.loyaltyBreakdown(level, data, feudal, contract, cfg);
             suz.putInt("loyalty", contract.loyalty());
+            suz.putInt("loyaltyDelta", sbd.netDailyDelta());
+            suz.putInt("rebellionPct", (int) Math.round(sbd.rebellionChance() * 100.0));
             suz.putBoolean("tributeWithheld", contract.tributeWithheld());
             boolean canInd = canDecide
                     && data.activeWarBetween(kingdomId, contract.suzerainKingdomId()) == null
@@ -186,9 +197,15 @@ public final class RoyalFeudalView {
             vt.putInt("loyaltyDelta", vbd.netDailyDelta());
             vt.putBoolean("tributeWithheld", valid.tributeWithheld());
             vt.putInt("rebellionPct", (int) Math.round(vbd.rebellionChance() * 100.0));
+            vt.putBoolean("roadConnected", vbd.roadConnected());
+            vt.putBoolean("sameCulture", vbd.sameCulture());
+            vt.putInt("powerBalanceDelta", vbd.powerBalanceDelta());
+            vt.putInt("tributeDelta", vbd.tributeDelta());
+            vt.putInt("suzerainCrisisPenalty", vbd.suzerainCrisisPenalty());
             vassals.add(vt);
         }
         out.put("vassals", vassals);
+        out.putInt("vassalCount", vassals.size());
         out.put("transferableVillages", cedableVillages(level, data, kingdomId));
 
         ListTag pacts = new ListTag();

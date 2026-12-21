@@ -357,23 +357,50 @@ public final class GuiGameTests {
             h.assertTrue(feudal.activePact(kA.id(), kB.id(), Math.max(0L, d.day())) == null,
                     "Breaking pact must remove defensive pact");
 
-            // Peace table CEDE_TERRITORY propose -> accept
+            // Peace table multi-war disambiguation (war vs war2) + CEDE_TERRITORY propose -> accept
             var war = d.declareWar(kA.id(), kB.id(), level.getGameTime());
-            var warView = KingdomScreens.build(r.ruler()).getCompound("feudal");
-            h.assertTrue(warView.contains("peaceTable", Tag.TAG_COMPOUND),
-                    "Active war must expose peaceTable in feudal snapshot");
+            var rulerC = Stage5Support.player(h, "FeudalRulerC", seat);
+            Stage5Support.reputation(h, seat, rulerC.getUUID(),
+                    com.millenairekingdoms.politics.PoliticsService.CLAIM_REPUTATION);
+            d.claimRule(vassalId, rulerC.getUUID(), "FeudalRulerC", level.getGameTime());
+            var war2 = d.declareWar(kA.id(), vassalId, level.getGameTime());
+            var fullWarView = KingdomScreens.build(r.ruler());
+            var warView = fullWarView.getCompound("feudal");
+            h.assertTrue(fullWarView.getList("wars", Tag.TAG_COMPOUND).size() == 2
+                            && warView.contains("peaceTable", Tag.TAG_COMPOUND)
+                            && warView.getList("peaceTables", Tag.TAG_COMPOUND).size() == 2,
+                    "Concurrent wars must expose wars list and peaceTables list in snapshots");
+            guestTick(rulerC);
+            KingdomActions.handle(rulerC, new KingdomActionPayload("FEUDAL_PEACE_PROPOSE",
+                    Optional.empty(), Optional.empty(), 0L, "WHITE_PEACE|" + war2.id()));
+            h.assertTrue(feudal.peaceProposal(war2.id()) != null && feudal.peaceProposal(war.id()) == null,
+                    "FEUDAL_PEACE_PROPOSE with explicit warId must target war2 only");
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("FEUDAL_PEACE_REFUSE", war2.id()));
+            h.assertTrue(feudal.peaceProposal(war2.id()) == null,
+                    "FEUDAL_PEACE_REFUSE with warId must clear war2 proposal");
+
             guestTick(r.ruler());
             KingdomActions.handle(r.ruler(), new KingdomActionPayload("FEUDAL_PEACE_PROPOSE",
-                    Optional.of(kA.id()), Optional.of(id(cededB)), 0L, "CEDE_TERRITORY"));
+                    Optional.of(kA.id()), Optional.of(id(cededB)), 0L, "CEDE_TERRITORY|" + war.id()));
             h.assertTrue(feudal.peaceProposal(war.id()) != null,
-                    "FEUDAL_PEACE_PROPOSE must record pending treaty proposal");
+                    "FEUDAL_PEACE_PROPOSE must record pending treaty proposal on war");
             guestTick(rulerB);
-            KingdomActions.handle(rulerB, KingdomActionPayload.of("FEUDAL_PEACE_ACCEPT"));
-            h.assertTrue(d.activeWar(kA.id()) == null && kA.id().equals(d.owner(id(cededB))),
-                    "FEUDAL_PEACE_ACCEPT must end war and transfer ceded village atomically");
+            KingdomActions.handle(rulerB, KingdomActionPayload.of("FEUDAL_PEACE_ACCEPT", war.id()));
+            h.assertTrue(d.activeWarBetween(kA.id(), kB.id()) == null
+                            && d.activeWarBetween(kA.id(), vassalId) != null
+                            && kA.id().equals(d.owner(id(cededB))),
+                    "FEUDAL_PEACE_ACCEPT must end war only, transfer ceded village, and keep war2 active");
+
+            guestTick(r.ruler());
+            KingdomActions.handle(r.ruler(), KingdomActionPayload.of("PEACE", vassalId));
+            h.assertTrue(d.activeWar(kA.id()) == null,
+                    "PEACE with explicit opponentId must close war2");
+            d.clearRuler(vassalId);
 
             KingdomScreens.forget(r.ruler().getUUID());
             KingdomScreens.forget(rulerB.getUUID());
+            KingdomScreens.forget(rulerC.getUUID());
             KingdomScreens.forget(guest.getUUID());
             h.succeed();
         } finally {

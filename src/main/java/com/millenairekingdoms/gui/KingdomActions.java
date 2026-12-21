@@ -150,7 +150,7 @@ public final class KingdomActions {
                         data.kingdom(war.attackerKingdom()).name(), data.kingdom(war.defenderKingdom()).name());
             }
             case PEACE ->
-                PoliticsService.peace(player) == PoliticsService.PeaceResult.MADE
+                PoliticsService.peace(player, first == null ? null : first.toString()) == PoliticsService.PeaceResult.MADE
                         ? ok("peace_made", "Peace made.")
                         : ok("peace_offered", "Peace offered; the attacking ruler decides.");
             case JOIN ->
@@ -176,7 +176,7 @@ public final class KingdomActions {
                         : ok("raid_waiting", "Conquest raid ordered; it starts when possible (%s).", attempt.reason());
             }
             case RAID_MODE -> {
-                boolean auto = RaidOrderService.setAutoResolve(player, r.amount() != 0L);
+                boolean auto = RaidOrderService.setAutoResolve(player, first, r.amount() != 0L);
                 yield auto
                         ? ok("raid_mode_auto",
                                 "Raid mode set to Automatic (resolves in the background if target is unloaded on arrival).")
@@ -184,7 +184,7 @@ public final class KingdomActions {
                                 "Raid mode set to By Player (waits for you at the target for live combat).");
             }
             case CANCEL_RAID -> {
-                RaidOrderService.cancel(player);
+                RaidOrderService.cancel(player, first);
                 yield ok("raid_cancelled", "The waiting conquest raid was called off.");
             }
             case WITHDRAW ->
@@ -300,7 +300,7 @@ public final class KingdomActions {
                         "This kingdom is not currently a vassal.");
                 var war = PoliticsService.declareWar(player, contract.suzerainKingdomId().toString());
                 yield ok("feudal_independence_declared", "%s declared an Independence War against %s.",
-                        ruled.name(), kingdomName(data, war.defenderKingdom()));
+                        ruled.name(), kingdomName(data, contract.suzerainKingdomId()));
             }
             case FEUDAL_PACT_PROPOSE -> {
                 var ruled = PoliticsService.ruledKingdom(player);
@@ -373,21 +373,28 @@ public final class KingdomActions {
                 var level = player.serverLevel();
                 var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
                 var cfg = com.millenairekingdoms.feudal.FeudalConfig.current();
-                var war = data.activeWar(ruled.id());
-                if (first != null) {
-                    var between = data.activeWarBetween(ruled.id(), first);
-                    if (between != null)
-                        war = between;
-                }
-                KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
-                        "No active war matches this peace proposal.");
+                String rawText = r.text() == null ? "" : r.text();
+                String[] parts = rawText.split("\\|", 2);
                 com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind kind;
+                UUID explicitWarId = null;
                 try {
-                    kind = com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.valueOf(r.text());
+                    kind = com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.valueOf(parts[0]);
+                    if (parts.length == 2 && !parts[1].isBlank())
+                        explicitWarId = UUID.fromString(parts[1].strip());
                 } catch (IllegalArgumentException invalid) {
                     throw new KingdomException("millenairekingdoms.feudal.peace_terms_invalid",
                             "Beneficiary must be a belligerent in this war.");
                 }
+                var war = explicitWarId != null ? data.war(explicitWarId) : null;
+                if (war != null && (war.status() != KingdomSavedData.WarStatus.ACTIVE
+                        || (!ruled.id().equals(war.attackerKingdom()) && !ruled.id().equals(war.defenderKingdom()))))
+                    war = null;
+                if (war == null && first != null)
+                    war = data.activeWarBetween(ruled.id(), first);
+                if (war == null)
+                    war = data.activeWar(ruled.id());
+                KingdomException.check(war != null, "millenairekingdoms.feudal.no_active_war",
+                        "No active war matches this peace proposal.");
                 UUID ben = kind == com.millenairekingdoms.feudal.FeudalSavedData.PeaceTermKind.WHITE_PEACE
                         ? null
                         : nonNull(first);

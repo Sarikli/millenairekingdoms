@@ -92,7 +92,8 @@ public final class AtlasViews {
                     .sorted(Comparator.comparing(com.millenairekingdoms.feudal.FeudalSavedData.VassalContract::vassalKingdomId))
                     .forEach(vc -> fingerprint.append('/').append(vc.vassalKingdomId())
                             .append("->").append(vc.suzerainKingdomId()).append('%').append(vc.tributePercent())
-                            .append('L').append(vc.loyalty()).append(vc.tributeWithheld() ? 'W' : 'P'));
+                            .append('L').append(vc.loyalty()).append(vc.tributeWithheld() ? 'W' : 'P')
+                            .append('C').append(colors.color(vc.suzerainKingdomId())));
             feudal.allPacts()
                     .stream()
                     .filter(p -> feudalDay <= p.expiresDay())
@@ -144,6 +145,17 @@ public final class AtlasViews {
                 tag.putUUID("kingdom", owner);
                 tag.putString("kingdomName", data.kingdom(owner).name());
                 ids.add(owner);
+                if (feudal != null) {
+                    var vc = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, owner);
+                    if (vc != null) {
+                        var suz = data.kingdom(vc.suzerainKingdomId());
+                        tag.putUUID("suzerain", vc.suzerainKingdomId());
+                        tag.putString("suzerainName", suz == null ? "?" : suz.name());
+                        tag.putInt("suzerainColor", colors.color(vc.suzerainKingdomId()));
+                        tag.putInt("vassalLoyalty", vc.loyalty());
+                        tag.putBoolean("tributeWithheld", vc.tributeWithheld());
+                    }
+                }
             }
             list.add(tag);
         }
@@ -164,9 +176,12 @@ public final class AtlasViews {
             t.putString("culture", r.culture());
             t.putString("ethos", r.ethos());
             if (feudal != null) {
-                var vc = feudal.vassalContract(id);
+                var vc = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, id);
                 if (vc != null) {
+                    var suz = data.kingdom(vc.suzerainKingdomId());
                     t.putUUID("suzerain", vc.suzerainKingdomId());
+                    t.putString("suzerainName", suz == null ? "?" : suz.name());
+                    t.putInt("suzerainColor", colors.color(vc.suzerainKingdomId()));
                     t.putInt("tributePercent", vc.tributePercent());
                 }
             }

@@ -39,6 +39,7 @@ public final class KingdomScreen extends Screen {
     CompoundTag view;
     private Tab tab = lastTab;
     UUID selectedTarget, selectedSource, selectedKingdom, selectedRequest, joinKingdom, enemyKingdom;
+    UUID selectedWar, selectedOrder;
     String amount = "", kingdomName = "";
     boolean confirmAbdicate;
     boolean confirmConstructionCancel;
@@ -49,9 +50,11 @@ public final class KingdomScreen extends Screen {
     UUID selectedRoadA, selectedRoadB;
     boolean confirmRoadCancel;
     int feudalSection = 0;
+    int diplomacySection = 0;
     UUID selectedFeudalVillage;
-    UUID selectedRelationTarget, selectedProposal, selectedCededVillage;
-    String selectedRelationKind = "";
+    UUID selectedVassal, selectedTransferVillage;
+    UUID selectedProposal, selectedPeaceWar, selectedCededVillage;
+    String vassalName = "";
     boolean confirmVassalRelease, confirmPactBreak;
     int peaceTermIndex = 0;
     boolean peaceWeBenefit = true;
@@ -61,6 +64,7 @@ public final class KingdomScreen extends Screen {
     private final List<RowList> lists = new ArrayList<>();
     EditBox amountBox, nameBox;
     EditBox shipmentQuantityBox;
+    EditBox vassalNameBox;
     EditBox peaceAmountBox;
     /** Scroll positions survive the rebuild after each click or snapshot. */
     private final java.util.Map<String, Integer> scrolls = new java.util.HashMap<>();
@@ -92,6 +96,8 @@ public final class KingdomScreen extends Screen {
             kingdomName = nameBox.getValue();
         if (shipmentQuantityBox != null)
             shipmentQuantity = shipmentQuantityBox.getValue();
+        if (vassalNameBox != null)
+            vassalName = vassalNameBox.getValue();
         if (peaceAmountBox != null)
             peaceAmount = peaceAmountBox.getValue();
         var oldShipping = view.getCompound("shipments");
@@ -132,6 +138,7 @@ public final class KingdomScreen extends Screen {
         amountBox = null;
         nameBox = null;
         shipmentQuantityBox = null;
+        vassalNameBox = null;
         peaceAmountBox = null;
         panelWidth = Math.min(420, width - 16);
         panelHeight = Math.min(250, height - 16);
@@ -226,6 +233,9 @@ public final class KingdomScreen extends Screen {
     }
     static MutableComponent t(String key, Object... args) {
         return ClientText.component("millenairekingdoms.gui." + key, args);
+    }
+    static MutableComponent tf(String key, String fallback, Object... args) {
+        return ClientText.numbers(Component.translatableWithFallback("millenairekingdoms.gui." + key, fallback, args));
     }
     static String coins(long deniers) {
         long gold = deniers / 4096, rest = deniers % 4096, silver = rest / 64, bronze = rest % 64;
