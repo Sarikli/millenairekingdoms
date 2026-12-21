@@ -1,7 +1,7 @@
 # Millénaire Kingdoms
 
 > **1.3.0 - Feudalism & Diplomacy.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.3.0) · [changelog](CHANGELOG.md) · [developer guide](docs/DEVELOPER_GUIDE.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
-> Introduces distance-based administrative authority, village loyalty and cultural integration, regional fiefs, secession and realm shattering, vassal kingdoms with physical tribute caravans, defensive pacts, a 4-option peace terms table, NPC diplomacy autonomy, the **Rulership -> Feudal** UI, and the Royal Road overlap fix.
+> Introduces multi-front wars and per-source conquest raids, distance-based administrative authority, village loyalty and cultural integration, chain village rebellions and total imperial collapse, unified vassal kingdoms with adjustable `0..50%` tribute and physical tribute caravans, domino vassal uprisings, defensive pacts, a multi-war 4-option peace terms table, split **Rulership -> Feudal** / **Diplomacy** / **Military** screens, diagonal dual-color Atlas vassal markers, and the Royal Road overlap fix.
 
 A medieval kingdom layer for [Millénaire](https://millenaire.org) villages: NPC kingdoms with their own capitals,
 player rulers, diplomacy, war and peace, conquest through native raids and persistent unattended strategic engagements, daily taxes paid into a capital
@@ -35,8 +35,8 @@ See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.
 - **Conquest & selectable raid mode.** Active regions use original native raids; unloaded NPC regions (or player orders set to **Automatic**) can resolve a persistent opposed-dice engagement using actual native military records. Player conquest orders default to **By Player** (waiting at the target for live combat) and can be toggled to **Automatic** in the Military tab. An independent village falls
   after one victory and a rival kingdom's village after two victories during an active war. A capital can be attacked
   once the attacker holds 60% of the villages the defender had when the war began; two victories there end that kingdom.
-- **Raid orders & upfront expedition cost.** Rulers pick the target and the village that sends the soldiers. Military readiness, a one-day
-  cooldown per target, one running raid at a time, and an upfront expedition fee `ceil(S * (1000 + L) / 10000)` deniers (based on source raiding strength `S` and horizontal distance `L`, reduced by 25% when source or target is road-connected) apply. Cancelling before departure refunds the fee; once departed, it is nonrefundable. NPC kingdoms use the same pricing while retaining an economic reserve `max(32, 2 * dailyIncome)` and selecting sources with `S / D >= 1.30`.
+- **Raid orders, multi-front wars & upfront expedition cost.** Kingdoms can fight multiple concurrent wars and dispatch parallel conquest raids from distinct member villages. Rulers pick the target and the village that sends the soldiers. Military readiness, a one-day
+  cooldown per target, one running raid per source village, and an upfront expedition fee `ceil(S * (1000 + L) / 10000)` deniers (based on source raiding strength `S` and horizontal distance `L`, reduced by 25% when source or target is road-connected) apply. Cancelling before departure refunds the fee; once departed, it is nonrefundable. NPC kingdoms use the same pricing while retaining an economic reserve `max(32, 2 * dailyIncome)` and selecting sources with `S / D >= 1.30`.
 - **NPC kingdoms decide for themselves.** Every day a kingdom without a player ruler weighs accepting villages,
   declaring war on a hostile neighbour (relation −70 or worse), sending conquest raids and making peace (after day 6,
   followed by a five-day truce). A kingdom with a player ruler is never driven by this automation.
@@ -55,14 +55,14 @@ See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.
 - **Royal shipments & Royal Roads.** Link member villages into a kingdom highway network through **Rulership → Roads** (`/kingdom road build`). Chunk-free routing shapes smooth curved roads, graded causeways, milestones, and reusable single/multi-arch river bridges without forcing chunks or harming village structures/farms. Road-connected villages travel `38%` faster on Royal Shipments, earn `+2` deniers/day, and discount expedition fees by `25%`.
 - **Physical caravans, marching armies & banditry.** Road-linked shipments appear near players as cultural merchants leading 1–3 chested pack mules; distant expeditions (`>= 128` blocks) march as bannered squads to the target perimeter before launching the native raid. Foreign and independent players can ambush non-allied caravans and armies for dropped cargo and denier fees (losing Millénaire reputation and recording Chronicles while own-kingdom parties, mobs, and environmental damage stay protected).
 - **Virtual economy for unloaded villages.** Bounded background tracking mirrors daily building `abstracted_production` and resident `requiredGoods` into a virtual Town Hall buffer, accrues up to 75% build-time credit for unloaded projects with one-way hand-off on load, and supplies unloaded Royal Shipments without forcing chunks.
-- **Feudalism & Diplomacy (1.3.0).** Manage village loyalty, cultural integration, tax relief, regional fiefs (`50/50` local tax retention), vassal contracts, physical tribute caravans, defensive pacts (with vanguard interception and wartime aid), diplomatic inbox proposals, and the 4-option Peace Terms Table (`WHITE_PEACE`, `WAR_REPARATIONS`, `CEDE_TERRITORY`, `FORCED_VASSALIZATION`) inside **Rulership -> Feudal**.
+- **Feudalism & Diplomacy (1.3.0).** Manage village loyalty, cultural integration, tax relief, founding and managing unified vassal kingdoms (`0..50%` adjustable tribute, village transfers with `+15` loyalty, `< 50` tribute withholding, `< 25` logarithmic uprising risk, domino chain uprisings, and physical tribute caravans) inside **Rulership -> Feudal**. Chain village rebellions (`< 25` loyalty when any village hits `0`) and total imperial collapse (`INTERNAL_COLLAPSE`) reshape unstable realms automatically. Sovereign Defensive Pacts, vassalage offers, protection requests, diplomatic inbox proposals, and the multi-war 4-option Peace Terms Table (`WHITE_PEACE`, `WAR_REPARATIONS`, `CEDE_TERRITORY`, `FORCED_VASSALIZATION`) live under the main **Diplomacy** tab, and vassal settlements appear with 45-degree diagonal dual-color markers on the Political Atlas.
 - **Capital ethos.** Exact native capital types give a Warlike, Peaceful, Traditionalist, Industrious or Pragmatic ethos. Bounded NPC decisions use the same paid services, actual needs/reserves and persistent cooldowns. War increases military preference for every type; player rule excludes new NPC economics.
 
 Existing per-world configuration values remain in effect until edited. Configurable chances, distances and intervals can be adjusted per world. See the bilingual [player/operator guide](docs/1.2.0_USER_GUIDE.md) and [save/downgrade policy](docs/1.2.0_SAVE_COMPATIBILITY.md).
 
 ## Installation
 
-Download **[millenairekingdoms-1.2.5.jar](https://github.com/Sarikli/millenairekingdoms/releases/download/1.2.5/millenairekingdoms-1.2.5.jar)** and install it alongside the original **Millénaire 9.1.1** with the versions above. Use the same addon/dependency versions on the server and all clients, removing older addon copies. See the [current player guide](docs/1.2.0_USER_GUIDE.md). Keep a whole-world pre-upgrade backup. Network protocol 12 is compatible across 1.2.4 and 1.2.5 clients and servers. Existing native/political/financial formats remain supported; road, march, and virtual economy stores use format 1 and are ignored/unreadable on pre-1.2.4 releases.
+Download **[millenairekingdoms-1.3.0.jar](https://github.com/Sarikli/millenairekingdoms/releases/download/1.3.0/millenairekingdoms-1.3.0.jar)** and install it alongside the original **Millénaire 9.1.1** with the versions above. Use the same addon/dependency versions on the server and all clients, removing older addon copies. See the [current player guide](docs/1.2.0_USER_GUIDE.md). Keep a whole-world pre-upgrade backup. Network protocol 13 requires matching 1.3.0 clients and servers. Existing native/political/financial formats remain supported; the feudalism store uses format 1 and ignores obsolete regional fief tags on load.
 
 On a dedicated server, the same two JARs must be installed on the server and on every client, because the kingdom
 screen is drawn on the client.
@@ -81,7 +81,7 @@ The main sections are:
 - `royalRoads`: segment distance, deep ocean limit, daily material progress, frontier worker range, inactive completion duration, bridge width, and road bonuses.
 - `royalMarches`: caravan/army spawning (`88`/`96` block hysteresis), army march speed, skirmish distance, and player banditry reputation penalties.
 - `virtualEconomy`: unloaded village simulation cadence, catch-up cap, virtual Town Hall buffer cap, construction credit days/speed-up, and unloaded shipment support.
-- `feudalism`: authority distance thresholds, loyalty deltas, cultural integration days, tax relief, regional fief limits, secession/shattering rules, vassal tribute, auto-defense, defensive pacts, diplomatic proposal expiry, and vassal caps.
+- `feudalism`: authority distance thresholds, loyalty deltas, cultural integration days, tax relief, chain rebellion and imperial collapse rules, vassal creation/loyalty/tribute thresholds, auto-defense, defensive pacts, diplomatic proposal expiry, and vassal caps.
 
 Base political keys and defaults are listed in the [user guide](docs/USER_GUIDE.md#7-settings-millenairekingdoms-servertoml).
 
@@ -99,7 +99,7 @@ The kingdom screen covers everything a player needs. The commands below remain a
 /kingdom join <kingdom> | accept <village> | refuse <village> | found <name>
 /kingdom raid <target> [source] | raid status | raid cancel
 /kingdom road build <villageA> <villageB> | road status | road cancel
-/kingdom feudal status | relief <village> | fief create/attach/detach/revoke | pact propose/break | vassal offer/protect/release/independence
+/kingdom feudal status | relief <village> | pact propose/break | vassal create/transfer/tribute/offer/protect/release/independence
 /kingdom treasury | treasury withdraw <deniers>
 ```
 

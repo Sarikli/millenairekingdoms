@@ -63,7 +63,7 @@ public final class KingdomsCommands {
                             var claims = feudal.activeClaimsOf(kId, day);
                             var proposals = feudal.activeProposalsForRecipient(kId, day);
                             reply(c, Component.translatable("millenairekingdoms.commands.feudal.op_header",
-                                    k.name(), day, 0, vassals.size(), pacts.size(),
+                                    k.name(), day, vassals.size(), pacts.size(),
                                     claims.size(), proposals.size()));
                             for (var vc : vassals) {
                                 reply(c, "  vassal " + vc.vassalKingdomId()

@@ -77,7 +77,7 @@ flowchart TB
 | **UI, Net & Commands** | `gui` | Server-side `KingdomScreens`, `RoyalFeudalView` (builds NBT view snapshots) and `KingdomActions` (executes validated button clicks). |
 | | `client` | Client-only `KingdomScreen`, `KingdomCoreTabs`, `KingdomRoyalTabs`, `KingdomFeudalTabs`, `HistoryScreen`, `PoliticalAtlasScreen`. |
 | | `network` | `KingdomNetwork` (`VERSION = "13"`), `KingdomActionPayload`, `KingdomViewPayload`, `HistoryPayload`. |
-| | `feudal` | `FeudalConfig`, `FeudalSavedData`, `AuthorityService`, `LoyaltyService`, `FiefService`, `SecessionService`, `VassalService`, `FeudalDiplomacyService`. |
+| | `feudal` | `FeudalConfig`, `FeudalSavedData`, `AuthorityService`, `LoyaltyService`, `SecessionService`, `VassalService`, `FeudalDiplomacyService`. |
 | | `command` | `/kingdom` player commands and `/kingdoms` operator/diagnostic commands. |
 | | `localization` | `PublicText`, `LocalizedResources` (26 Millénaire locales + localized numeral formatting). |
 | **Mixins** | `mixin` | `SiteHunterMixin`, `VillageSpawnQueueMixin` (natural capital hooks), `BuildTaskCreditMixin` (virtual credit speed-up). |
@@ -90,7 +90,7 @@ When fixing a bug or adding a feature, start at the exact class below:
 
 | Gameplay Area | Entry & Orchestration | Focused Helper Modules |
 | --- | --- | --- |
-| **Kingdom Screen (Main Tabs)** | `client/KingdomScreen.java` (parchment frame, state, `RowList`) | `client/KingdomCoreTabs.java` (Kingdom, Military, Diplomacy, Economy, Rulership, Join/Found) |
+| **Kingdom Screen (Main Tabs)** | `client/KingdomScreen.java` (parchment frame, state, `RowList`) | `client/KingdomCoreTabs.java` (Kingdom, multi-front Military, Diplomacy with Realms/Inbox/Peace Table, Economy, Rulership) |
 | **Kingdom Screen (Royal Sub-Pages)** | `client/KingdomRoyalTabs.java` (Construction, Shipments, Roads) | `gui/KingdomScreens.java` (server NBT builder), `gui/KingdomActions.java` (server handler) |
 | **Royal Roads (Route Planning)** | `roads/RoadPlanner.java` (chunk-free A* terrain/river search) | `roads/RoadPathSmoother.java` (Catmull-Rom curves), `roads/RoadBridgeStraightener.java` (straight cardinal spans), `roads/RoadIndexSupport.java` (road/bridge reuse index) |
 | **Royal Roads (Block Placement)** | `roads/RoadPlacer.java` (chunk realization, roadbed, milestones) | `roads/RoadBridgeBuilder.java` (arch bridges & local pond bridges), `roads/RoadTerrainScanner.java` (chunk-safe column/water/tree/farm scanning) |
@@ -98,7 +98,7 @@ When fixing a bug or adding a feature, start at the exact class below:
 | **Caravans, Armies & Banditry** | `march/MarchService.java` (routing, background steps, ambushes), `march/MarchRuntime.java` (88/96m entity materialization) | `march/MarchCombatHandler.java` (live roadside charges, player retaliation, damage/death/loot cancellation, reputation penalties) |
 | **Virtual Economy (Unloaded)** | `virtualeconomy/VirtualEconomyService.java` (daily production, upkeep, virtual chest drain), `virtualeconomy/VirtualEconomyRuntime.java` | `virtualeconomy/VirtualConstructionCredit.java` (unloaded project reservation, credit progress, loaded `PendingProject` hand-off & boosts) |
 | **Taxes, Treasury & Pricing** | `politics/IncomeService.java`, `economy/RoyalPrices.java` | `economy/RoyalPaymentService.java`, `economy/RoyalEconomicReservations.java`, `treasury/TreasuryMaintenanceService.java` |
-| **Feudalism & Diplomacy** | `feudal/FeudalDiplomacyService.java`, `feudal/VassalService.java`, `feudal/FiefService.java`, `feudal/SecessionService.java` | `feudal/AuthorityService.java`, `feudal/LoyaltyService.java`, `gui/RoyalFeudalView.java`, `client/KingdomFeudalTabs.java` |
+| **Feudalism & Diplomacy** | `feudal/FeudalDiplomacyService.java`, `feudal/VassalService.java`, `feudal/SecessionService.java` | `feudal/AuthorityService.java`, `feudal/LoyaltyService.java`, `gui/RoyalFeudalView.java`, `client/KingdomFeudalTabs.java` (Rulership -> Feudal + Diplomacy panes) |
 | **Diplomacy, Wars & Raids** | `politics/KingdomDay.java`, `politics/DiplomacyService.java`, `politics/AutonomyService.java` | `military/RaidOrderService.java`, `military/ConquestService.java`, `military/StrategicBattleService.java` |
 
 ---

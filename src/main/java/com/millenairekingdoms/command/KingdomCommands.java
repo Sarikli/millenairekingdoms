@@ -237,7 +237,7 @@ public final class KingdomCommands {
                 minLoyalty = l;
         }
         reply(p, Component.translatable("millenairekingdoms.commands.feudal.status_summary",
-                ruled.name(), 0, vassalCount, pactCount, minLoyalty));
+                ruled.name(), vassalCount, pactCount, minLoyalty));
         var contract = com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, ruled.id());
         if (contract != null) {
             reply(p, Component.translatable("millenairekingdoms.commands.feudal.status_suzerain",
