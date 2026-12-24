@@ -71,6 +71,70 @@ public final class RoadService {
         return Math.max(1, (int) Math.ceil((double) Math.max(1, totalBlocks) / Math.max(1, cfg.blocksPerMaterial())));
     }
 
+    /** Daily upkeep in deniers for one completed road segment longer than {@code upkeepFreeLengthBlocks}. */
+    public static long segmentDailyUpkeep(RoadSegment seg, RoadConfig.Settings cfg) {
+        if (cfg == null || !cfg.enabled() || seg == null || !seg.isCompleted())
+            return 0L;
+        int excess = seg.totalBlocks() - cfg.upkeepFreeLengthBlocks();
+        if (excess <= 0)
+            return 0L;
+        int step = Math.max(1, cfg.upkeepBlocksPerDenier());
+        return (long) (excess + step - 1) / step;
+    }
+
+    /** Total daily upkeep across all active completed friendly road segments owned by {@code kingdomId}. */
+    public static long kingdomRoadDailyUpkeep(ServerLevel level, KingdomSavedData data, UUID kingdomId) {
+        RoadConfig.Settings cfg = RoadConfig.current();
+        if (level == null || data == null || kingdomId == null || !cfg.enabled())
+            return 0L;
+        long total = 0L;
+        RoadSavedData roadData = RoadSavedData.get(level);
+        for (RoadSegment seg : roadData.segmentsForKingdom(kingdomId)) {
+            if (!seg.isCompleted())
+                continue;
+            if (!kingdomId.equals(data.owner(seg.villageA())) || !kingdomId.equals(data.owner(seg.villageB())))
+                continue;
+            total += segmentDailyUpkeep(seg, cfg);
+        }
+        return total;
+    }
+
+    /** Pauses or resumes upkeep on a completed road segment (physical road stays in world; bonuses toggle off/on). */
+    public static RoadSegment setRoadMaintenancePaused(
+            ServerLevel level, KingdomSavedData data, UUID kingdomId, UUID segmentId, boolean paused) {
+        if (level == null || data == null || kingdomId == null || segmentId == null)
+            throw new KingdomException("millenairekingdoms.road.error.not_found", "Road segment not found.");
+        RoadSavedData roadData = RoadSavedData.get(level);
+        RoadSegment seg = roadData.segment(segmentId);
+        KingdomException.check(seg != null && kingdomId.equals(seg.kingdomId()),
+                "millenairekingdoms.road.error.not_found", "Road segment does not belong to this kingdom.");
+        if (paused) {
+            KingdomException.check(seg.isCompleted(),
+                    "millenairekingdoms.road.error.not_completed", "Only completed roads can pause maintenance.");
+            seg.setStatus(Status.PAUSED_UPKEEP);
+        } else {
+            KingdomException.check(seg.isPausedUpkeep(),
+                    "millenairekingdoms.road.error.not_paused", "This road is not paused for maintenance.");
+            seg.setStatus(Status.COMPLETED);
+        }
+        seg.setUpdatedGameTime(level.getGameTime());
+        roadData.setDirty();
+        return seg;
+    }
+
+    /** Player-ruler entry point to pause or resume maintenance on a completed Royal Road segment. */
+    public static RoadSegment togglePlayerRoadMaintenance(ServerPlayer player, UUID segmentId, boolean paused) {
+        ServerLevel level = player.serverLevel();
+        Kingdom k = PoliticsService.ruledKingdom(player);
+        KingdomSavedData data = KingdomSavedData.get(level);
+        if (!data.mayDecide(k.id(), player.getUUID())
+                || PoliticsService.reputation(level, k, player.getUUID()) < PoliticsService.DECISION_REPUTATION) {
+            throw new KingdomException(
+                    "millenairekingdoms.road.error.authority", "Current rule and reputation are required.");
+        }
+        return setRoadMaintenancePaused(level, data, k.id(), segmentId, paused);
+    }
+
     /** Orders a new Royal Road for a player ruler after validating authority, distance, oceans, and treasury. */
     public static RoadSegment orderPlayerRoad(ServerPlayer player, UUID villageAId, UUID villageBId) {
         ServerLevel level = player.serverLevel();
@@ -107,6 +171,14 @@ public final class RoadService {
         if (!areEndpointsValidForRoad(level, data, k.id(), villageAId, villageBId))
             throw new KingdomException(
                     "millenairekingdoms.road.error.not_members", "Both villages must belong to this kingdom.");
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            long debt = com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(k.id());
+            if (debt > 0L) {
+                throw new KingdomException("millenairekingdoms.economy.in_debt",
+                        "Treasury is in debt (%s); clear debt before ordering new roads.",
+                        EconomyService.formatSigned(-debt));
+            }
+        }
         RoadSavedData roadData = RoadSavedData.get(level);
         if (roadData.activeSegment(k.id()) != null)
             throw new KingdomException(
@@ -467,6 +539,13 @@ public final class RoadService {
         Set<UUID> members = kingdomData.members(k.id());
         if (members.size() < 2)
             return 0;
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            if (feudalData.treasuryDebt(k.id()) > 0L
+                    || EconomyService.dailyBudget(level, kingdomData, feudalData, k.id()).netDaily() < 0L) {
+                return 0;
+            }
+        }
 
         // Check loaded capital treasury and reserve BEFORE scanning village gates or invoking A* route planning.
         boolean stipendEnabled = cfg.upfrontBaseDeniers() > 0 || cfg.upfrontDeniersPer64Blocks() > 0;

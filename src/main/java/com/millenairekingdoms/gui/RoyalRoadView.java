@@ -52,7 +52,7 @@ public final class RoyalRoadView {
 
         ListTag completed = new ListTag();
         for (RoadSegment seg : roadData.segmentsForKingdom(kingdomId)) {
-            if (seg.isCompleted())
+            if (seg.isCompleted() || seg.isPausedUpkeep())
                 completed.add(segmentTag(level, seg));
         }
         out.put("completed", completed);
@@ -75,6 +75,9 @@ public final class RoyalRoadView {
                 reason = "millenairekingdoms.gui.roads.reason.RULER_ONLY";
             else if (!canDecide)
                 reason = "millenairekingdoms.road.error.authority";
+            else if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+                    && com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(kingdomId) > 0L)
+                reason = "millenairekingdoms.economy.in_debt";
             else if (active != null)
                 reason = "millenairekingdoms.road.error.active_exists";
             else if (preview.blocked())
@@ -106,6 +109,13 @@ public final class RoyalRoadView {
                 remainingBlocks == 0 ? 0 : RoadService.estimatedMaterials(remainingBlocks, RoadConfig.current()));
         t.putInt("availableSurplus",
                 com.millenairekingdoms.roads.RoadMaterialStock.availableSurplus(level, seg.villageA(), seg.villageB()));
+        RoadConfig.Settings rCfg = RoadConfig.current();
+        boolean pausedUpkeep = seg.isPausedUpkeep();
+        int excess = seg.totalBlocks() - rCfg.upkeepFreeLengthBlocks();
+        int step = Math.max(1, rCfg.upkeepBlocksPerDenier());
+        long projected = excess <= 0 ? 0L : (long) (excess + step - 1) / step;
+        t.putBoolean("pausedUpkeep", pausedUpkeep);
+        t.putLong("upkeep", pausedUpkeep ? projected : RoadService.segmentDailyUpkeep(seg, rCfg));
         return t;
     }
 

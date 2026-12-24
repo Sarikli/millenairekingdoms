@@ -95,7 +95,7 @@ public final class KingdomScreens {
         boolean isRuler = focus.id().equals(ruled);
         view.putUUID("focus", focus.id());
         view.putBoolean("isRuler", isRuler);
-        view.put("kingdom", kingdom(level, data, focus, isRuler));
+        view.put("kingdom", kingdom(player, level, data, focus, isRuler));
         var war = data.activeWar(focus.id());
         if (war != null)
             view.put("war", war(level, data, war, focus));
@@ -177,7 +177,8 @@ public final class KingdomScreens {
         return list;
     }
 
-    private static CompoundTag kingdom(ServerLevel level, KingdomSavedData data, Kingdom k, boolean isRuler) {
+    private static CompoundTag kingdom(
+            ServerPlayer player, ServerLevel level, KingdomSavedData data, Kingdom k, boolean isRuler) {
         CompoundTag e = new CompoundTag();
         e.putString("name", k.name());
         e.putBoolean("active", k.active());
@@ -212,16 +213,49 @@ public final class KingdomScreens {
                     CompoundTag m = new CompoundTag();
                     m.putUUID("id", v.getId().uuid());
                     m.putString("name", PoliticsService.name(v));
-                    m.putBoolean("capital", v.getId().uuid().equals(k.capital()));
+                    UUID vId = v.getId().uuid();
+                    boolean isCap = vId.equals(k.capital());
+                    m.putBoolean("capital", isCap);
                     int townhall = EconomyService.centerLevel(v);
                     m.putInt("level", townhall);
-                    long memberIncome = (long) townhall * EconomyService.DENIERS_PER_LEVEL
-                            + (roadConnected.contains(v.getId().uuid()) ? roadCfg.connectedVillageDailyBonus() : 0L);
+                    var fCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                    var fData = fCfg.enabled() ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+                    long dayNow = Math.max(0L, data.day());
+                    long memberIncome = EconomyService.memberDailyIncome(
+                            level, data, k, vId, roadConnected, roadCfg, fData, fCfg);
+                    long memberUpkeep = fCfg.enabled()
+                            ? EconomyService.villageDailyUpkeep(level, data, fData, k.id(), vId, dayNow, fCfg)
+                                    .afterProsperity()
+                            : 0L;
+                    int tier = fCfg.enabled()
+                            ? com.millenairekingdoms.feudal.LoyaltyService.effectiveState(
+                                    data, fData, k.id(), vId, fCfg).prosperityTier().level()
+                            : 0;
+                    boolean mobilized = data.sourceBusy(vId) || com.millenairekingdoms.autonomy.Military.busy(v);
                     m.putLong("income", memberIncome);
+                    m.putLong("upkeep", memberUpkeep);
+                    m.putInt("prosperityTier", tier);
+                    m.putBoolean("mobilized", mobilized);
                     members.add(m);
                 });
         e.put("members", members);
-        e.putLong("income", EconomyService.dailyIncome(level, data, k.id()));
+        var feudalCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+        var feudalData = feudalCfg.enabled() ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        var budget = EconomyService.dailyBudget(level, data, feudalData, k.id());
+        e.putLong("income", EconomyService.dailyIncome(level, data, feudalData, k.id()));
+        e.putLong("grossIncome", budget.grossIncome());
+        e.putLong("villageUpkeep", budget.villageUpkeep());
+        e.putLong("roadUpkeep", budget.roadUpkeep());
+        e.putLong("totalUpkeep", budget.totalUpkeep());
+        e.putLong("netDaily", budget.netDaily());
+        e.putString("topDeficitReason", budget.topDeficitReason());
+        e.putLong("topDeficitNet", budget.topDeficitVillageNet());
+        if (budget.topDeficitVillageId() != null) {
+            Village topV = PoliticsService.village(level, budget.topDeficitVillageId());
+            e.putString("topDeficitName", topV == null
+                    ? budget.topDeficitVillageId().toString().substring(0, 8)
+                    : PoliticsService.name(topV));
+        }
         e.putLong("owed", data.owed(k.id()));
         // The treasury stock is the ruler's business; others see the income only.
         if (isRuler) {
@@ -231,6 +265,17 @@ public final class KingdomScreens {
             e.putInt("bronze", coins.bronze());
             e.putLong("coins", coins.value());
             e.putBoolean("storageLoaded", TreasuryService.loaded(level, k));
+            long debt = feudalData != null ? feudalData.treasuryDebt(k.id()) : 0L;
+            e.putLong("treasuryDebt", debt);
+            e.putLong("netBalance", TreasuryService.netTreasuryBalance(level, data, feudalData, k.id()));
+            e.putLong("playerCoins", TreasuryService.playerCoins(player).value());
+            long dayNow = Math.max(0L, data.day());
+            long lastTax = feudalData != null ? feudalData.emergencyTaxLastDay(k.id()) : -1L;
+            long cdLeft = lastTax < 0L ? 0L : Math.max(0L, (lastTax + feudalCfg.emergencyTaxCooldownDays()) - dayNow);
+            e.putLong("emergencyTaxCooldown", cdLeft);
+            e.putBoolean("canEmergencyTax", feudalCfg.enabled() && cdLeft == 0L && budget.grossIncome() > 0L
+                    && data.mayDecide(k.id(), player.getUUID())
+                    && PoliticsService.reputation(level, k, player.getUUID()) >= PoliticsService.DECISION_REPUTATION);
         }
         return e;
     }

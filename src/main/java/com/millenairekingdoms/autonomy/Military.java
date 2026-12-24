@@ -37,8 +37,9 @@ public final class Military {
     }
 
     /**
-     * Whether a village may send conquest raids. Non-capital villages follow Millénaire's {@code VillageType.carriesRaid};
-     * any living kingdom capital may always field raids regardless of village type (when it has raiders at home).
+     * Whether a village type may send conquest raids. Any political (non-lone-building) village may field raids
+     * whenever it has living raiders at home; Millenaire's native {@code VillageType.carriesRaid} flag only gates
+     * Millenaire's own random background raids, not commanded kingdom campaigns.
      */
     public static boolean carriesRaids(Village village) {
         return carriesRaids(null, village);
@@ -48,9 +49,7 @@ public final class Military {
         if (village == null)
             return false;
         var type = ModCultures.getVillageType(village.getVillageTypeId());
-        if (type == null || type.loneBuilding())
-            return false;
-        return type.carriesRaid() || (data != null && data.isCapital(village.getId().uuid()));
+        return type != null && !type.loneBuilding();
     }
 
     /**
@@ -102,11 +101,15 @@ public final class Military {
      * A barely ready village would mostly lose once the target's defenders have recovered.
      */
     public static Village bestSource(ServerLevel level, KingdomSavedData data, UUID kingdom, Village target) {
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        var feudalData = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        long today = Math.max(0L, data.day());
         return data.members(kingdom)
                 .stream()
                 .map(id -> PoliticsService.village(level, id))
                 .filter(v
                         -> v != null && !v.getId().equals(target.getId()) && !data.sourceBusy(v.getId().uuid())
+                                && (feudalData == null || !feudalData.isVillageRaidOnCooldown(v.getId().uuid(), today))
                                 && problem(data, v, target) == null && !target.getId().equals(v.getParentVillageId())
                                 && !v.getId().equals(target.getParentVillageId()))
                 .min(Comparator.comparingInt((Village v) -> - v.getVillageRaidingStrength())

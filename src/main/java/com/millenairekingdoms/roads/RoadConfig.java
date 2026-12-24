@@ -17,11 +17,17 @@ public final class RoadConfig {
     public static ModConfigSpec.IntValue FRONTIER_WORKER_RANGE;
     public static ModConfigSpec.IntValue INACTIVE_COMPLETION_TICKS;
     public static ModConfigSpec.IntValue MAX_BRIDGE_WIDTH;
+    public static ModConfigSpec.IntValue UPKEEP_FREE_LENGTH_BLOCKS;
+    public static ModConfigSpec.IntValue UPKEEP_BLOCKS_PER_DENIER;
 
     public record Settings(boolean enabled, int maxSegmentDistance, int maxDeepOceanBlocks, int dailyProgressBlocks,
             int blocksPerMaterial, int upfrontBaseDeniers, int upfrontDeniersPer64Blocks,
             int connectedVillageDailyBonus, int shipmentDurationReductionPercent, int expeditionFeeDiscountPercent,
-            int frontierWorkerRange, int inactiveCompletionTicks, int maxBridgeWidth) {}
+            int frontierWorkerRange, int inactiveCompletionTicks, int maxBridgeWidth,
+            int upkeepFreeLengthBlocks, int upkeepBlocksPerDenier) {
+        public static final Settings DEFAULT = new Settings(
+                true, 1200, 120, 45, 5, 4, 2, 2, 38, 25, 64, 72000, 160, 500, 250);
+    }
 
     private RoadConfig() {}
 
@@ -65,14 +71,27 @@ public final class RoadConfig {
         MAX_BRIDGE_WIDTH =
                 b.comment("Maximum contiguous bridge width in blocks across rivers and straits.")
                         .defineInRange("maxBridgeWidth", 160, 80, 512);
+        UPKEEP_FREE_LENGTH_BLOCKS =
+                b.comment("Completed road segment length in blocks exempt from daily upkeep (upkeep applies above this threshold).")
+                        .defineInRange("upkeepFreeLengthBlocks", 500, 0, 10000);
+        UPKEEP_BLOCKS_PER_DENIER =
+                b.comment("Each started span of this many blocks beyond upkeepFreeLengthBlocks costs 1 denier per day.")
+                        .defineInRange("upkeepBlocksPerDenier", 250, 16, 5000);
         b.pop();
     }
 
     public static Settings current() {
-        return new Settings(ENABLED.get(), MAX_SEGMENT_DISTANCE.get(), MAX_DEEP_OCEAN_BLOCKS.get(),
-                DAILY_PROGRESS_BLOCKS.get(), BLOCKS_PER_MATERIAL.get(), UPFRONT_BASE_DENIERS.get(),
-                UPFRONT_DENIERS_PER_64_BLOCKS.get(), CONNECTED_VILLAGE_DAILY_BONUS.get(),
-                SHIPMENT_DURATION_REDUCTION_PERCENT.get(), EXPEDITION_FEE_DISCOUNT_PERCENT.get(),
-                FRONTIER_WORKER_RANGE.get(), INACTIVE_COMPLETION_TICKS.get(), MAX_BRIDGE_WIDTH.get());
+        if (ENABLED == null)
+            return Settings.DEFAULT;
+        try {
+            return new Settings(ENABLED.get(), MAX_SEGMENT_DISTANCE.get(), MAX_DEEP_OCEAN_BLOCKS.get(),
+                    DAILY_PROGRESS_BLOCKS.get(), BLOCKS_PER_MATERIAL.get(), UPFRONT_BASE_DENIERS.get(),
+                    UPFRONT_DENIERS_PER_64_BLOCKS.get(), CONNECTED_VILLAGE_DAILY_BONUS.get(),
+                    SHIPMENT_DURATION_REDUCTION_PERCENT.get(), EXPEDITION_FEE_DISCOUNT_PERCENT.get(),
+                    FRONTIER_WORKER_RANGE.get(), INACTIVE_COMPLETION_TICKS.get(), MAX_BRIDGE_WIDTH.get(),
+                    UPKEEP_FREE_LENGTH_BLOCKS.get(), UPKEEP_BLOCKS_PER_DENIER.get());
+        } catch (IllegalStateException notLoaded) {
+            return Settings.DEFAULT;
+        }
     }
 }

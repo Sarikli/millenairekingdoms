@@ -151,6 +151,12 @@ public final class RoyalFeudalView {
                     && !data.involves(vId) && VassalService.activeContract(data, feudal, kingdomId) == null
                     && feudal.vassalsOf(kingdomId).size() < cfg.maxVassalsPerSuzerain());
             vt.putBoolean("canGrantRelief", canDecide && !isCap && !bd.taxReliefActive());
+            vt.putInt("prosperityTier", state.prosperityTier().level());
+            vt.putInt("prosperityStreak", state.prosperityStreakDays());
+            vt.putLong("upkeep", EconomyService.villageDailyUpkeep(level, data, feudal, kingdomId, vId, day, cfg)
+                    .afterProsperity());
+            long cdUntil = feudal.villageRaidCooldownUntilDay(vId);
+            vt.putLong("raidCooldownLeft", cdUntil >= 0L && day < cdUntil ? cdUntil - day : 0L);
             list.add(vt);
         }
         out.put("villages", list);

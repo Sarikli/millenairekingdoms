@@ -25,13 +25,65 @@ public final class FeudalSavedData extends SavedData {
     public static final String NAME = "millenairekingdoms_feudal";
     public static final int FORMAT = 1;
 
+    public enum ProsperityTier {
+        NORMAL(0, 1.0, 1.0),
+        STABLE(1, 1.15, 0.75),
+        PROSPEROUS(2, 1.50, 0.50);
+
+        private final int level;
+        private final double taxMultiplier;
+        private final double upkeepMultiplier;
+
+        ProsperityTier(int level, double taxMultiplier, double upkeepMultiplier) {
+            this.level = level;
+            this.taxMultiplier = taxMultiplier;
+            this.upkeepMultiplier = upkeepMultiplier;
+        }
+
+        public int level() {
+            return level;
+        }
+
+        public double taxMultiplier() {
+            return taxMultiplier;
+        }
+
+        public double upkeepMultiplier() {
+            return upkeepMultiplier;
+        }
+
+        public ProsperityTier stepDown() {
+            return switch (this) {
+                case PROSPEROUS -> STABLE;
+                case STABLE, NORMAL -> NORMAL;
+            };
+        }
+
+        public static ProsperityTier fromLevel(int level) {
+            return switch (Math.clamp(level, 0, 2)) {
+                case 2 -> PROSPEROUS;
+                case 1 -> STABLE;
+                default -> NORMAL;
+            };
+        }
+    }
+
     public record VillageLoyaltyState(UUID villageId, UUID ownerKingdomId, int loyalty, int integrationDays,
-            long taxReliefUntilDay, long lastRaidLossDay) {
+            long taxReliefUntilDay, long lastRaidLossDay, ProsperityTier prosperityTier, int prosperityStreakDays,
+            long raidCooldownUntilDay) {
         public VillageLoyaltyState {
             Objects.requireNonNull(villageId, "villageId");
             Objects.requireNonNull(ownerKingdomId, "ownerKingdomId");
             loyalty = Math.clamp(loyalty, 0, 100);
             integrationDays = Math.max(0, integrationDays);
+            prosperityTier = prosperityTier == null ? ProsperityTier.NORMAL : prosperityTier;
+            prosperityStreakDays = Math.max(0, prosperityStreakDays);
+        }
+
+        public VillageLoyaltyState(UUID villageId, UUID ownerKingdomId, int loyalty, int integrationDays,
+                long taxReliefUntilDay, long lastRaidLossDay) {
+            this(villageId, ownerKingdomId, loyalty, integrationDays, taxReliefUntilDay, lastRaidLossDay,
+                    ProsperityTier.NORMAL, 0, -1L);
         }
 
         public boolean isTaxReliefActive(long currentDay) {
@@ -41,6 +93,10 @@ public final class FeudalSavedData extends SavedData {
         public boolean hasRecentRaidLoss(long currentDay, int memoryDays) {
             return lastRaidLossDay >= 0L && currentDay >= lastRaidLossDay
                     && (currentDay - lastRaidLossDay) < Math.max(0, memoryDays);
+        }
+
+        public boolean isRaidOnCooldown(long currentDay) {
+            return raidCooldownUntilDay >= 0L && currentDay >= 0L && currentDay < raidCooldownUntilDay;
         }
     }
 
@@ -157,6 +213,9 @@ public final class FeudalSavedData extends SavedData {
     private final Map<UUID, DiplomaticProposal> proposals = new LinkedHashMap<>();
     private final Map<UUID, PeaceProposal> peaceProposals = new LinkedHashMap<>();
     private final Map<UUID, ReparationObligation> reparations = new LinkedHashMap<>();
+    private final Map<UUID, Long> treasuryDebt = new LinkedHashMap<>();
+    private final Map<UUID, Long> emergencyTaxLastDay = new LinkedHashMap<>();
+    private final Map<UUID, Long> villageRaidCooldownUntilDay = new LinkedHashMap<>();
 
     public FeudalSavedData() {}
 
@@ -241,6 +300,81 @@ public final class FeudalSavedData extends SavedData {
         else
             crownOwed.put(kingdomId, remaining);
         setDirty();
+    }
+
+    public long treasuryDebt(UUID kingdomId) {
+        return kingdomId == null ? 0L : treasuryDebt.getOrDefault(kingdomId, 0L);
+    }
+
+    public Map<UUID, Long> allTreasuryDebts() {
+        return Map.copyOf(treasuryDebt);
+    }
+
+    public void addTreasuryDebt(UUID kingdomId, long amount) {
+        if (kingdomId == null || amount <= 0L)
+            return;
+        treasuryDebt.merge(kingdomId, amount, Math::addExact);
+        setDirty();
+    }
+
+    public long reduceTreasuryDebt(UUID kingdomId, long amount) {
+        if (kingdomId == null || amount <= 0L)
+            return 0L;
+        long current = treasuryDebt.getOrDefault(kingdomId, 0L);
+        if (current <= 0L)
+            return 0L;
+        long paid = Math.min(current, amount);
+        long remaining = current - paid;
+        if (remaining <= 0L)
+            treasuryDebt.remove(kingdomId);
+        else
+            treasuryDebt.put(kingdomId, remaining);
+        setDirty();
+        return paid;
+    }
+
+    public void clearTreasuryDebt(UUID kingdomId) {
+        if (kingdomId != null && treasuryDebt.remove(kingdomId) != null)
+            setDirty();
+    }
+
+    public long emergencyTaxLastDay(UUID kingdomId) {
+        return kingdomId == null ? -1L : emergencyTaxLastDay.getOrDefault(kingdomId, -1L);
+    }
+
+    public void setEmergencyTaxLastDay(UUID kingdomId, long day) {
+        if (kingdomId == null)
+            return;
+        Long prev = emergencyTaxLastDay.put(kingdomId, day);
+        if (prev == null || prev != day)
+            setDirty();
+    }
+
+    public void clearEmergencyTax(UUID kingdomId) {
+        if (kingdomId != null && emergencyTaxLastDay.remove(kingdomId) != null)
+            setDirty();
+    }
+
+    public long villageRaidCooldownUntilDay(UUID villageId) {
+        return villageId == null ? -1L : villageRaidCooldownUntilDay.getOrDefault(villageId, -1L);
+    }
+
+    public boolean isVillageRaidOnCooldown(UUID villageId, long currentDay) {
+        long until = villageRaidCooldownUntilDay(villageId);
+        return until >= 0L && currentDay >= 0L && currentDay < until;
+    }
+
+    public void setVillageRaidCooldownUntilDay(UUID villageId, long untilDay) {
+        if (villageId == null)
+            return;
+        if (untilDay < 0L) {
+            if (villageRaidCooldownUntilDay.remove(villageId) != null)
+                setDirty();
+        } else {
+            Long prev = villageRaidCooldownUntilDay.put(villageId, untilDay);
+            if (prev == null || prev != untilDay)
+                setDirty();
+        }
     }
 
     public TributeShipment tributeShipment(UUID id) {
@@ -618,6 +752,9 @@ public final class FeudalSavedData extends SavedData {
             vt.putInt("integrationDays", vs.integrationDays());
             vt.putLong("taxReliefUntilDay", vs.taxReliefUntilDay());
             vt.putLong("lastRaidLossDay", vs.lastRaidLossDay());
+            vt.putInt("prosperityTier", vs.prosperityTier().level());
+            vt.putInt("prosperityStreakDays", vs.prosperityStreakDays());
+            vt.putLong("raidCooldownUntilDay", vs.raidCooldownUntilDay());
             vList.add(vt);
         }
         tag.put("villages", vList);
@@ -754,6 +891,39 @@ public final class FeudalSavedData extends SavedData {
             repList.add(rt);
         }
         tag.put("reparations", repList);
+
+        ListTag debtList = new ListTag();
+        for (var entry : treasuryDebt.entrySet()) {
+            if (entry.getValue() <= 0L)
+                continue;
+            CompoundTag dt = new CompoundTag();
+            dt.putUUID("kingdomId", entry.getKey());
+            dt.putLong("deniers", entry.getValue());
+            debtList.add(dt);
+        }
+        tag.put("treasuryDebt", debtList);
+
+        ListTag etaxList = new ListTag();
+        for (var entry : emergencyTaxLastDay.entrySet()) {
+            if (entry.getValue() < 0L)
+                continue;
+            CompoundTag et = new CompoundTag();
+            et.putUUID("kingdomId", entry.getKey());
+            et.putLong("day", entry.getValue());
+            etaxList.add(et);
+        }
+        tag.put("emergencyTaxLastDay", etaxList);
+
+        ListTag cdList = new ListTag();
+        for (var entry : villageRaidCooldownUntilDay.entrySet()) {
+            if (entry.getValue() < 0L)
+                continue;
+            CompoundTag ct = new CompoundTag();
+            ct.putUUID("villageId", entry.getKey());
+            ct.putLong("untilDay", entry.getValue());
+            cdList.add(ct);
+        }
+        tag.put("raidCooldowns", cdList);
         return tag;
     }
 
@@ -775,7 +945,10 @@ public final class FeudalSavedData extends SavedData {
                     vt.getInt("loyalty"),
                     vt.getInt("integrationDays"),
                     vt.contains("taxReliefUntilDay", Tag.TAG_LONG) ? vt.getLong("taxReliefUntilDay") : -1L,
-                    vt.contains("lastRaidLossDay", Tag.TAG_LONG) ? vt.getLong("lastRaidLossDay") : -1L);
+                    vt.contains("lastRaidLossDay", Tag.TAG_LONG) ? vt.getLong("lastRaidLossDay") : -1L,
+                    ProsperityTier.fromLevel(vt.contains("prosperityTier", Tag.TAG_INT) ? vt.getInt("prosperityTier") : 0),
+                    vt.contains("prosperityStreakDays", Tag.TAG_INT) ? vt.getInt("prosperityStreakDays") : 0,
+                    vt.contains("raidCooldownUntilDay", Tag.TAG_LONG) ? vt.getLong("raidCooldownUntilDay") : -1L);
             data.villages.put(vs.villageId(), vs);
         }
 
@@ -944,6 +1117,36 @@ public final class FeudalSavedData extends SavedData {
                     remaining,
                     rt.getLong("createdDay"));
             data.reparations.put(ro.payerKingdomId(), ro);
+        }
+
+        ListTag debtList = tag.getList("treasuryDebt", Tag.TAG_COMPOUND);
+        for (int i = 0; i < debtList.size(); i++) {
+            CompoundTag dt = debtList.getCompound(i);
+            if (!dt.hasUUID("kingdomId"))
+                continue;
+            long deniers = dt.getLong("deniers");
+            if (deniers > 0L)
+                data.treasuryDebt.put(dt.getUUID("kingdomId"), deniers);
+        }
+
+        ListTag etaxList = tag.getList("emergencyTaxLastDay", Tag.TAG_COMPOUND);
+        for (int i = 0; i < etaxList.size(); i++) {
+            CompoundTag et = etaxList.getCompound(i);
+            if (!et.hasUUID("kingdomId") || !et.contains("day", Tag.TAG_LONG))
+                continue;
+            long d = et.getLong("day");
+            if (d >= 0L)
+                data.emergencyTaxLastDay.put(et.getUUID("kingdomId"), d);
+        }
+
+        ListTag cdList = tag.getList("raidCooldowns", Tag.TAG_COMPOUND);
+        for (int i = 0; i < cdList.size(); i++) {
+            CompoundTag ct = cdList.getCompound(i);
+            if (!ct.hasUUID("villageId") || !ct.contains("untilDay", Tag.TAG_LONG))
+                continue;
+            long until = ct.getLong("untilDay");
+            if (until >= 0L)
+                data.villageRaidCooldownUntilDay.put(ct.getUUID("villageId"), until);
         }
         return data;
     }

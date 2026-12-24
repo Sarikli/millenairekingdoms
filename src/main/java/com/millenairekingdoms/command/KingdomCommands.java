@@ -87,7 +87,13 @@ public final class KingdomCommands {
                 .then(Commands.literal("treasury")
                         .executes(c -> run(c, p -> reply(p, TreasuryService.describeComponent(p))))
                         .then(Commands.literal("withdraw").then(Commands.argument("deniers", IntegerArgumentType.integer(1)).executes(c -> run(c, p -> reply(p,
-                                com.millenairekingdoms.localization.PublicText.of("Withdrew %s from the capital's town hall storage.", EconomyService.format(TreasuryService.withdraw(p, IntegerArgumentType.getInteger(c, "deniers"))))))))))
+                                com.millenairekingdoms.localization.PublicText.of("Withdrew %s from the capital's town hall storage.", EconomyService.format(TreasuryService.withdraw(p, IntegerArgumentType.getInteger(c, "deniers")))))))))
+                        .then(Commands.literal("deposit").then(Commands.argument("deniers", IntegerArgumentType.integer(1)).executes(c -> run(c, p -> {
+                            var res = TreasuryService.deposit(p, IntegerArgumentType.getInteger(c, "deniers"));
+                            reply(p, Component.translatableWithFallback("millenairekingdoms.gui.msg.deposited",
+                                    "Deposited %s into the treasury (debt cleared: %s).",
+                                    EconomyService.format(res.deposited()), EconomyService.format(res.debtCleared())));
+                        })))))
                 .then(Commands.literal("road")
                         .then(Commands.literal("build")
                                 .then(PoliticalArguments.villageArgument("villageA")
@@ -95,10 +101,28 @@ public final class KingdomCommands {
                                                 .executes(c -> run(c, p -> roadBuild(p,
                                                         PoliticalArguments.village(c, "villageA"),
                                                         PoliticalArguments.village(c, "villageB")))))))
+                        .then(Commands.literal("pause")
+                                .then(PoliticalArguments.villageArgument("villageA")
+                                        .then(PoliticalArguments.villageArgument("villageB")
+                                                .executes(c -> run(c, p -> roadToggleMaintenance(p,
+                                                        PoliticalArguments.village(c, "villageA"),
+                                                        PoliticalArguments.village(c, "villageB"), true))))))
+                        .then(Commands.literal("resume")
+                                .then(PoliticalArguments.villageArgument("villageA")
+                                        .then(PoliticalArguments.villageArgument("villageB")
+                                                .executes(c -> run(c, p -> roadToggleMaintenance(p,
+                                                        PoliticalArguments.village(c, "villageA"),
+                                                        PoliticalArguments.village(c, "villageB"), false))))))
                         .then(Commands.literal("cancel").executes(c -> run(c, KingdomCommands::roadCancel)))
                         .then(Commands.literal("status").executes(c -> run(c, KingdomCommands::roadStatus))))
                 .then(Commands.literal("feudal")
                         .then(Commands.literal("status").executes(c -> run(c, KingdomCommands::feudalStatus)))
+                        .then(Commands.literal("emergencytax").executes(c -> run(c, p -> {
+                            var res = com.millenairekingdoms.feudal.LoyaltyService.levyPlayerEmergencyWarTax(p);
+                            reply(p, Component.translatableWithFallback("millenairekingdoms.gui.msg.emergency_tax",
+                                    "Emergency war tax collected %s (debt cleared: %s); member villages lost loyalty.",
+                                    EconomyService.format(res.collected()), EconomyService.format(res.debtCleared())));
+                        })))
                         .then(Commands.literal("relief")
                                 .then(PoliticalArguments.villageArgument("village")
                                         .executes(c -> run(c, p -> feudalRelief(p,
@@ -248,6 +272,26 @@ public final class KingdomCommands {
             reply(p, Component.translatable("millenairekingdoms.commands.feudal.status_reparation",
                     rep.remainingDeniers(), name(p, rep.beneficiaryKingdomId())));
         }
+    }
+
+    private static void roadToggleMaintenance(
+            ServerPlayer p, java.util.UUID villageA, java.util.UUID villageB, boolean pause) {
+        var level = p.serverLevel();
+        var kingdom = PoliticsService.ruledKingdom(p);
+        var roadData = com.millenairekingdoms.roads.RoadSavedData.get(level);
+        var seg = roadData.segmentsForKingdom(kingdom.id()).stream()
+                .filter(s -> s.connects(villageA, villageB) && (s.isCompleted() || s.isPausedUpkeep()))
+                .findFirst()
+                .orElseThrow(() -> new com.millenairekingdoms.util.KingdomException(
+                        "millenairekingdoms.road.error.not_found",
+                        "No completed or paused road links those two villages."));
+        com.millenairekingdoms.roads.RoadService.togglePlayerRoadMaintenance(p, seg.id(), pause);
+        reply(p, Component.translatableWithFallback(
+                pause ? "millenairekingdoms.gui.msg.road_maintenance_paused"
+                      : "millenairekingdoms.gui.msg.road_maintenance_resumed",
+                pause ? "Road maintenance paused (%s blocks): upkeep and road bonuses disabled."
+                      : "Road maintenance resumed (%s blocks): upkeep and road bonuses active.",
+                seg.totalBlocks()));
     }
 
     private static void feudalRelief(ServerPlayer p, java.util.UUID villageId) {

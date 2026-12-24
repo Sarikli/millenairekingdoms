@@ -46,6 +46,20 @@ public final class FeudalConfig {
     public static ModConfigSpec.IntValue DIPLOMATIC_PROPOSAL_EXPIRY_DAYS;
     public static ModConfigSpec.IntValue VASSAL_OFFER_MIN_RELATION;
     public static ModConfigSpec.IntValue MAX_VASSALS_PER_SUZERAIN;
+    public static ModConfigSpec.IntValue VILLAGE_BASE_UPKEEP;
+    public static ModConfigSpec.IntValue VILLAGE_MAX_DISTANCE_UPKEEP;
+    public static ModConfigSpec.IntValue VILLAGE_UNREST_UPKEEP;
+    public static ModConfigSpec.IntValue VILLAGE_CRITICAL_UNREST_UPKEEP;
+    public static ModConfigSpec.IntValue VILLAGE_FOREIGN_UPKEEP;
+    public static ModConfigSpec.IntValue STABLE_LOYALTY_THRESHOLD;
+    public static ModConfigSpec.IntValue STABLE_REQUIRED_DAYS;
+    public static ModConfigSpec.IntValue PROSPEROUS_LOYALTY_THRESHOLD;
+    public static ModConfigSpec.IntValue PROSPEROUS_REQUIRED_DAYS;
+    public static ModConfigSpec.IntValue EMERGENCY_TAX_COOLDOWN_DAYS;
+    public static ModConfigSpec.IntValue EMERGENCY_TAX_LOYALTY_COST;
+    public static ModConfigSpec.IntValue EMERGENCY_TAX_GROSS_DAYS;
+    public static ModConfigSpec.IntValue RAID_DEFEAT_LOYALTY_PENALTY;
+    public static ModConfigSpec.IntValue RAID_DEFEAT_COOLDOWN_DAYS;
 
     public record Settings(boolean enabled, int fullAuthorityDistance, int roadFullAuthorityDistance,
             int authorityFalloffDistance, double minDistanceAuthority, double roadAuthorityBonus, int defaultLoyalty,
@@ -60,10 +74,17 @@ public final class FeudalConfig {
             int vassalDefaultTributePercent, int vassalTributeIntervalDays, boolean vassalAutoDefense,
             int independenceHoldDays, int independenceTruceDays, int defensivePactDurationDays,
             int defensivePactMinRelation, int maxDefensivePactsPerKingdom, int diplomaticProposalExpiryDays,
-            int vassalOfferMinRelation, int maxVassalsPerSuzerain) {
+            int vassalOfferMinRelation, int maxVassalsPerSuzerain,
+            int villageBaseUpkeep, int villageMaxDistanceUpkeep, int villageUnrestUpkeep,
+            int villageCriticalUnrestUpkeep, int villageForeignUpkeep,
+            int stableLoyaltyThreshold, int stableRequiredDays,
+            int prosperousLoyaltyThreshold, int prosperousRequiredDays,
+            int emergencyTaxCooldownDays, int emergencyTaxLoyaltyCost, int emergencyTaxGrossDays,
+            int raidDefeatLoyaltyPenalty, int raidDefeatCooldownDays) {
         public static final Settings DEFAULT = new Settings(
                 true, 200, 450, 600, 0.20, 0.20, 75, 45, 3, 60, 2, 1, 1, 10, 4, 4, 10, 10, 3, 2, 40, 20,
-                3, 75, 15, 50, 25, 25, 45, 5, 30, 25, 1, true, 12, 20, 30, 30, 2, 5, 25, 3);
+                3, 75, 15, 50, 25, 25, 45, 5, 30, 25, 1, true, 12, 20, 30, 30, 2, 5, 25, 3,
+                1, 4, 2, 4, 2, 70, 5, 90, 15, 10, 15, 3, 5, 2);
     }
 
     private FeudalConfig() {}
@@ -155,52 +176,100 @@ public final class FeudalConfig {
                 .defineInRange("vassalOfferMinRelation", 25, -100, 100);
         MAX_VASSALS_PER_SUZERAIN = b.comment("Maximum active vassal kingdoms a single suzerain may hold.")
                 .defineInRange("maxVassalsPerSuzerain", 3, 1, 10);
+        VILLAGE_BASE_UPKEEP = b.comment("Base daily administrative and garrison upkeep in deniers per non-capital member village.")
+                .defineInRange("villageBaseUpkeep", 1, 0, 50);
+        VILLAGE_MAX_DISTANCE_UPKEEP = b.comment("Maximum additional daily upkeep at minimum administrative authority.")
+                .defineInRange("villageMaxDistanceUpkeep", 4, 0, 50);
+        VILLAGE_UNREST_UPKEEP = b.comment("Additional daily garrison upkeep when a village is in unrest (loyalty below unrestThreshold).")
+                .defineInRange("villageUnrestUpkeep", 2, 0, 50);
+        VILLAGE_CRITICAL_UNREST_UPKEEP = b.comment("Additional daily garrison upkeep when a village is in critical unrest.")
+                .defineInRange("villageCriticalUnrestUpkeep", 4, 0, 50);
+        VILLAGE_FOREIGN_UPKEEP = b.comment("Additional daily garrison upkeep for an unintegrated foreign-culture village.")
+                .defineInRange("villageForeignUpkeep", 2, 0, 50);
+        STABLE_LOYALTY_THRESHOLD = b.comment("Loyalty threshold required to progress toward the Stable prosperity tier.")
+                .defineInRange("stableLoyaltyThreshold", 70, 50, 100);
+        STABLE_REQUIRED_DAYS = b.comment("Consecutive days at or above stableLoyaltyThreshold to reach Stable tier.")
+                .defineInRange("stableRequiredDays", 5, 1, 60);
+        PROSPEROUS_LOYALTY_THRESHOLD = b.comment("Loyalty threshold required to progress from Stable to Prosperous tier.")
+                .defineInRange("prosperousLoyaltyThreshold", 90, 60, 100);
+        PROSPEROUS_REQUIRED_DAYS = b.comment("Consecutive days at or above prosperousLoyaltyThreshold to reach Prosperous tier.")
+                .defineInRange("prosperousRequiredDays", 15, 1, 120);
+        EMERGENCY_TAX_COOLDOWN_DAYS = b.comment("Cooldown in kingdom days between Emergency War Tax levies.")
+                .defineInRange("emergencyTaxCooldownDays", 10, 1, 120);
+        EMERGENCY_TAX_LOYALTY_COST = b.comment("Loyalty penalty applied to every non-capital member village when levying Emergency War Tax.")
+                .defineInRange("emergencyTaxLoyaltyCost", 15, 1, 50);
+        EMERGENCY_TAX_GROSS_DAYS = b.comment("Number of gross daily tax days immediately collected by Emergency War Tax.")
+                .defineInRange("emergencyTaxGrossDays", 3, 1, 10);
+        RAID_DEFEAT_LOYALTY_PENALTY = b.comment("Immediate loyalty penalty applied to the attacking source village after a failed raid.")
+                .defineInRange("raidDefeatLoyaltyPenalty", 5, 0, 50);
+        RAID_DEFEAT_COOLDOWN_DAYS = b.comment("Kingdom days an attacking source village must recover after a failed raid before launching another.")
+                .defineInRange("raidDefeatCooldownDays", 2, 0, 30);
         b.pop();
     }
 
     public static Settings current() {
-        return new Settings(
-                ENABLED.get(),
-                FULL_AUTHORITY_DISTANCE.get(),
-                ROAD_FULL_AUTHORITY_DISTANCE.get(),
-                AUTHORITY_FALLOFF_DISTANCE.get(),
-                MIN_DISTANCE_AUTHORITY.get(),
-                ROAD_AUTHORITY_BONUS.get(),
-                DEFAULT_LOYALTY.get(),
-                CONQUERED_INITIAL_LOYALTY.get(),
-                FOREIGN_CULTURE_DAILY_PENALTY.get(),
-                INTEGRATION_REQUIRED_DAYS.get(),
-                ROAD_DAILY_LOYALTY_BONUS.get(),
-                PEACE_DAILY_LOYALTY_BONUS.get(),
-                DEVELOPED_SEAT_DAILY_LOYALTY_BONUS.get(),
-                TAX_RELIEF_DURATION_DAYS.get(),
-                TAX_RELIEF_DAILY_LOYALTY_BONUS.get(),
-                MAX_DISTANCE_DAILY_PENALTY.get(),
-                WAR_EXHAUSTION_START_DAYS.get(),
-                RAID_LOSS_MEMORY_DAYS.get(),
-                RAID_LOSS_DAILY_PENALTY.get(),
-                BANKRUPT_DAILY_PENALTY.get(),
-                UNREST_THRESHOLD.get(),
-                CRITICAL_UNREST_THRESHOLD.get(),
-                VASSAL_MIN_CAPITAL_LEVEL.get(),
-                VASSAL_DEFAULT_LOYALTY.get(),
-                VASSAL_TRANSFER_LOYALTY_BONUS.get(),
-                VASSAL_DISOBEDIENCE_THRESHOLD.get(),
-                VASSAL_REBELLION_THRESHOLD.get(),
-                VILLAGE_CHAIN_REBELLION_THRESHOLD.get(),
-                CROWN_CLAIM_DURATION_DAYS.get(),
-                SHATTER_MIN_VILLAGES.get(),
-                SHATTER_LOW_LOYALTY_AVERAGE.get(),
-                VASSAL_DEFAULT_TRIBUTE_PERCENT.get(),
-                VASSAL_TRIBUTE_INTERVAL_DAYS.get(),
-                VASSAL_AUTO_DEFENSE.get(),
-                INDEPENDENCE_HOLD_DAYS.get(),
-                INDEPENDENCE_TRUCE_DAYS.get(),
-                DEFENSIVE_PACT_DURATION_DAYS.get(),
-                DEFENSIVE_PACT_MIN_RELATION.get(),
-                MAX_DEFENSIVE_PACTS_PER_KINGDOM.get(),
-                DIPLOMATIC_PROPOSAL_EXPIRY_DAYS.get(),
-                VASSAL_OFFER_MIN_RELATION.get(),
-                MAX_VASSALS_PER_SUZERAIN.get());
+        if (ENABLED == null)
+            return Settings.DEFAULT;
+        try {
+            return new Settings(
+                    ENABLED.get(),
+                    FULL_AUTHORITY_DISTANCE.get(),
+                    ROAD_FULL_AUTHORITY_DISTANCE.get(),
+                    AUTHORITY_FALLOFF_DISTANCE.get(),
+                    MIN_DISTANCE_AUTHORITY.get(),
+                    ROAD_AUTHORITY_BONUS.get(),
+                    DEFAULT_LOYALTY.get(),
+                    CONQUERED_INITIAL_LOYALTY.get(),
+                    FOREIGN_CULTURE_DAILY_PENALTY.get(),
+                    INTEGRATION_REQUIRED_DAYS.get(),
+                    ROAD_DAILY_LOYALTY_BONUS.get(),
+                    PEACE_DAILY_LOYALTY_BONUS.get(),
+                    DEVELOPED_SEAT_DAILY_LOYALTY_BONUS.get(),
+                    TAX_RELIEF_DURATION_DAYS.get(),
+                    TAX_RELIEF_DAILY_LOYALTY_BONUS.get(),
+                    MAX_DISTANCE_DAILY_PENALTY.get(),
+                    WAR_EXHAUSTION_START_DAYS.get(),
+                    RAID_LOSS_MEMORY_DAYS.get(),
+                    RAID_LOSS_DAILY_PENALTY.get(),
+                    BANKRUPT_DAILY_PENALTY.get(),
+                    UNREST_THRESHOLD.get(),
+                    CRITICAL_UNREST_THRESHOLD.get(),
+                    VASSAL_MIN_CAPITAL_LEVEL.get(),
+                    VASSAL_DEFAULT_LOYALTY.get(),
+                    VASSAL_TRANSFER_LOYALTY_BONUS.get(),
+                    VASSAL_DISOBEDIENCE_THRESHOLD.get(),
+                    VASSAL_REBELLION_THRESHOLD.get(),
+                    VILLAGE_CHAIN_REBELLION_THRESHOLD.get(),
+                    CROWN_CLAIM_DURATION_DAYS.get(),
+                    SHATTER_MIN_VILLAGES.get(),
+                    SHATTER_LOW_LOYALTY_AVERAGE.get(),
+                    VASSAL_DEFAULT_TRIBUTE_PERCENT.get(),
+                    VASSAL_TRIBUTE_INTERVAL_DAYS.get(),
+                    VASSAL_AUTO_DEFENSE.get(),
+                    INDEPENDENCE_HOLD_DAYS.get(),
+                    INDEPENDENCE_TRUCE_DAYS.get(),
+                    DEFENSIVE_PACT_DURATION_DAYS.get(),
+                    DEFENSIVE_PACT_MIN_RELATION.get(),
+                    MAX_DEFENSIVE_PACTS_PER_KINGDOM.get(),
+                    DIPLOMATIC_PROPOSAL_EXPIRY_DAYS.get(),
+                    VASSAL_OFFER_MIN_RELATION.get(),
+                    MAX_VASSALS_PER_SUZERAIN.get(),
+                    VILLAGE_BASE_UPKEEP.get(),
+                    VILLAGE_MAX_DISTANCE_UPKEEP.get(),
+                    VILLAGE_UNREST_UPKEEP.get(),
+                    VILLAGE_CRITICAL_UNREST_UPKEEP.get(),
+                    VILLAGE_FOREIGN_UPKEEP.get(),
+                    STABLE_LOYALTY_THRESHOLD.get(),
+                    STABLE_REQUIRED_DAYS.get(),
+                    PROSPEROUS_LOYALTY_THRESHOLD.get(),
+                    PROSPEROUS_REQUIRED_DAYS.get(),
+                    EMERGENCY_TAX_COOLDOWN_DAYS.get(),
+                    EMERGENCY_TAX_LOYALTY_COST.get(),
+                    EMERGENCY_TAX_GROSS_DAYS.get(),
+                    RAID_DEFEAT_LOYALTY_PENALTY.get(),
+                    RAID_DEFEAT_COOLDOWN_DAYS.get());
+        } catch (IllegalStateException notLoaded) {
+            return Settings.DEFAULT;
+        }
     }
 }

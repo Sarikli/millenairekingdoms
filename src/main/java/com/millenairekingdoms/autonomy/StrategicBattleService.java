@@ -215,6 +215,8 @@ public final class StrategicBattleService {
         if (receipt.outcome() == KingdomSavedData.Outcome.WON) {
             com.millenairekingdoms.feudal.LoyaltyService.onRaidDefeat(
                     level, data, receipt.target(), receipt.transferred());
+        } else if (receipt.outcome() == KingdomSavedData.Outcome.LOST) {
+            com.millenairekingdoms.feudal.LoyaltyService.onAttackerRaidDefeat(level, data, receipt.attacker());
         }
         if (receipt.outcome() != KingdomSavedData.Outcome.WON && receipt.outcome() != KingdomSavedData.Outcome.LOST) {
             store.finish(op, Status.ABORTED,

@@ -367,6 +367,10 @@ public final class RoyalConstructionService {
             // WAITING has never authorized a debit. Preserve an unexpected colliding receipt for explicit recovery.
             if (payments.inspectPlayer(player, intent.id()) != null)
                 return ambiguous(entry);
+            if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+                    && com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(intent.kingdom()) > 0L) {
+                return blocked(entry, Blocked.INSUFFICIENT_FUNDS);
+            }
             try {
                 if (RoyalTreasurySnapshot.forPlayer(player).spendableValue() < intent.fee())
                     return blocked(entry, Blocked.INSUFFICIENT_FUNDS);
@@ -381,6 +385,10 @@ public final class RoyalConstructionService {
                 return blocked(entry, Blocked.NATURAL_PROJECT);
             if (!eligible(current, intent))
                 return blocked(entry, Blocked.MISSING_PLAN);
+            if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+                    && com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(intent.kingdom()) > 0L) {
+                return blocked(entry, Blocked.INSUFFICIENT_FUNDS);
+            }
             template(intent.plan());
             payments.reconcileExpeditions(KingdomSavedData.get(level));
             var receipt = player == null

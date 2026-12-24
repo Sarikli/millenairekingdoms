@@ -35,6 +35,7 @@ public final class RoadSavedData extends SavedData {
         BUILDING,
         PAUSED_MATERIALS,
         COMPLETED,
+        PAUSED_UPKEEP,
         CANCELLED
     }
 
@@ -202,6 +203,9 @@ public final class RoadSavedData extends SavedData {
         public boolean isCompleted() {
             return status == Status.COMPLETED;
         }
+        public boolean isPausedUpkeep() {
+            return status == Status.PAUSED_UPKEEP;
+        }
         public boolean connects(UUID u, UUID v) {
             return (villageA.equals(u) && villageB.equals(v)) || (villageA.equals(v) && villageB.equals(u));
         }
@@ -291,7 +295,7 @@ public final class RoadSavedData extends SavedData {
 
     public boolean hasActiveOrCompletedLink(UUID v1, UUID v2) {
         for (RoadSegment seg : segments.values()) {
-            if ((seg.isActive() || seg.isCompleted()) && seg.connects(v1, v2))
+            if ((seg.isActive() || seg.isCompleted() || seg.isPausedUpkeep()) && seg.connects(v1, v2))
                 return true;
         }
         return false;

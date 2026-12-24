@@ -3,6 +3,7 @@ package com.millenairekingdoms.feudal;
 import com.millenairekingdoms.economy.EconomyService;
 import com.millenairekingdoms.economy.TreasuryService;
 import com.millenairekingdoms.feudal.AuthorityService.SeatContext;
+import com.millenairekingdoms.feudal.FeudalSavedData.ProsperityTier;
 import com.millenairekingdoms.feudal.FeudalSavedData.VillageLoyaltyState;
 import com.millenairekingdoms.kingdom.KingdomSavedData;
 import com.millenairekingdoms.kingdom.KingdomSavedData.Kingdom;
@@ -14,6 +15,7 @@ import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import org.millenaire.village.Village;
 
 /**
@@ -48,9 +50,33 @@ public final class LoyaltyService {
     public static boolean isKingdomBankrupt(ServerLevel level, KingdomSavedData kingdomData, Kingdom kingdom) {
         if (level == null || kingdomData == null || kingdom == null || kingdom.fallen())
             return false;
+        FeudalSavedData feudalData = FeudalConfig.current().enabled() ? FeudalSavedData.get(level) : null;
+        return isKingdomBankrupt(level, kingdomData, feudalData, kingdom);
+    }
+
+    public static boolean isKingdomBankrupt(
+            ServerLevel level, KingdomSavedData kingdomData, FeudalSavedData feudalData, Kingdom kingdom) {
+        if (level == null || kingdomData == null || kingdom == null || kingdom.fallen())
+            return false;
+        if (feudalData != null && feudalData.treasuryDebt(kingdom.id()) > 0L)
+            return true;
         return kingdomData.owed(kingdom.id()) <= 0L
                 && TreasuryService.loaded(level, kingdom)
                 && TreasuryService.stored(level, kingdom).value() <= 0L;
+    }
+
+    /** Escalating daily loyalty penalty based on treasury debt depth, or baseline penalty if chest is empty. */
+    public static int debtLoyaltyPenalty(
+            long debtDeniers, boolean chestEmptyBankrupt, FeudalConfig.Settings cfg) {
+        if (debtDeniers > 300L)
+            return 6;
+        if (debtDeniers > 150L)
+            return 5;
+        if (debtDeniers > 50L)
+            return 4;
+        if (debtDeniers > 0L)
+            return 3;
+        return chestEmptyBankrupt ? cfg.bankruptDailyPenalty() : 0;
     }
 
     public static LoyaltyBreakdown breakdown(ServerLevel level, KingdomSavedData kingdomData,
@@ -67,7 +93,12 @@ public final class LoyaltyService {
 
         java.util.List<War> activeWars = kingdomData.activeWars(kingdomId);
         boolean atWar = !activeWars.isEmpty();
-        boolean bankrupt = isKingdomBankrupt(level, kingdomData, kingdom);
+        long debt = feudalData != null ? feudalData.treasuryDebt(kingdomId) : 0L;
+        boolean emptyChestBankrupt = debt <= 0L
+                && kingdomData.owed(kingdomId) <= 0L
+                && TreasuryService.loaded(level, kingdom)
+                && TreasuryService.stored(level, kingdom).value() <= 0L;
+        boolean bankrupt = debt > 0L || emptyChestBankrupt;
 
         int roadBonus = ctx.roadConnected() ? settings.roadDailyLoyaltyBonus() : 0;
         int peaceBonus = (!atWar && !bankrupt) ? settings.peaceDailyLoyaltyBonus() : 0;
@@ -105,7 +136,7 @@ public final class LoyaltyService {
         int raidLossPenalty = state.hasRecentRaidLoss(currentDay, settings.raidLossMemoryDays())
                 ? settings.raidLossDailyPenalty()
                 : 0;
-        int bankruptPenalty = bankrupt ? settings.bankruptDailyPenalty() : 0;
+        int bankruptPenalty = debtLoyaltyPenalty(debt, emptyChestBankrupt, settings);
 
         int net = (roadBonus + peaceBonus + seatDevelopmentBonus + taxReliefBonus)
                 - (distancePenalty + culturePenalty + warExhaustionPenalty + raidLossPenalty + bankruptPenalty);
@@ -163,8 +194,73 @@ public final class LoyaltyService {
                 }
 
                 long nextRelief = prev.isTaxReliefActive(day) ? prev.taxReliefUntilDay() : -1L;
+
+                // Prosperity progression (Tuzak 2 rule: only drop on raid loss, prolonged war crossing start threshold,
+                // or loyalty dropping below tier floors; never punish merely for being declared on).
+                boolean warJustProlonged = false;
+                for (War activeWar : kingdomData.activeWars(kingdom.id())) {
+                    WarClock clock = kingdomData.warClock(activeWar.id());
+                    long startDay = clock != null
+                            ? clock.startDay()
+                            : Math.max(0L, activeWar.startGameTime() / EconomyService.DAY_TICKS);
+                    if (Math.max(0L, day - startDay) == cfg.warExhaustionStartDays()) {
+                        warJustProlonged = true;
+                        break;
+                    }
+                }
+                boolean prolongedWar = bd.warExhaustionPenalty() > 0;
+                boolean recentRaidLoss = prev.hasRecentRaidLoss(day, cfg.raidLossMemoryDays());
+                ProsperityTier nextTier = prev.prosperityTier();
+                int nextStreak = prev.prosperityStreakDays();
+                if (warJustProlonged) {
+                    nextTier = nextTier.stepDown();
+                    nextStreak = 0;
+                } else if (prolongedWar || recentRaidLoss) {
+                    nextStreak = 0;
+                    if (nextTier == ProsperityTier.PROSPEROUS && nextLoyalty < cfg.stableLoyaltyThreshold()) {
+                        nextTier = ProsperityTier.STABLE;
+                    } else if (nextTier == ProsperityTier.STABLE && nextLoyalty < cfg.unrestThreshold()) {
+                        nextTier = ProsperityTier.NORMAL;
+                    }
+                } else {
+                    switch (nextTier) {
+                        case NORMAL -> {
+                            if (nextLoyalty >= cfg.stableLoyaltyThreshold()) {
+                                nextStreak++;
+                                if (nextStreak >= cfg.stableRequiredDays()) {
+                                    nextTier = ProsperityTier.STABLE;
+                                    nextStreak = 0;
+                                }
+                            } else {
+                                nextStreak = 0;
+                            }
+                        }
+                        case STABLE -> {
+                            if (nextLoyalty >= cfg.prosperousLoyaltyThreshold()) {
+                                nextStreak++;
+                                if (nextStreak >= cfg.prosperousRequiredDays()) {
+                                    nextTier = ProsperityTier.PROSPEROUS;
+                                    nextStreak = 0;
+                                }
+                            } else if (nextLoyalty < cfg.unrestThreshold()) {
+                                nextTier = ProsperityTier.NORMAL;
+                                nextStreak = 0;
+                            } else {
+                                nextStreak = 0;
+                            }
+                        }
+                        case PROSPEROUS -> {
+                            if (nextLoyalty < cfg.stableLoyaltyThreshold()) {
+                                nextTier = ProsperityTier.STABLE;
+                                nextStreak = 0;
+                            }
+                        }
+                    }
+                }
+
                 feudalData.putVillageState(new VillageLoyaltyState(member, kingdom.id(), nextLoyalty,
-                        nextIntegrationDays, nextRelief, prev.lastRaidLossDay()));
+                        nextIntegrationDays, nextRelief, prev.lastRaidLossDay(),
+                        nextTier, nextStreak, prev.raidCooldownUntilDay()));
 
                 notifyUnrestThresholdCrossed(level, kingdom.id(), member, prev.loyalty(), nextLoyalty, cfg);
             }
@@ -210,7 +306,8 @@ public final class LoyaltyService {
         long untilDay = baseDay + settings.taxReliefDurationDays();
         VillageLoyaltyState cur = effectiveState(kingdomData, feudalData, kingdomId, villageId, settings);
         VillageLoyaltyState updated = new VillageLoyaltyState(villageId, kingdomId, cur.loyalty(),
-                cur.integrationDays(), untilDay, cur.lastRaidLossDay());
+                cur.integrationDays(), untilDay, cur.lastRaidLossDay(),
+                cur.prosperityTier(), cur.prosperityStreakDays(), cur.raidCooldownUntilDay());
         feudalData.putVillageState(updated);
         return updated;
     }
@@ -236,11 +333,110 @@ public final class LoyaltyService {
         long today = Math.max(0L, kingdomData.day());
         if (transferredToNewOwner) {
             feudalData.putVillageState(new VillageLoyaltyState(
-                    villageId, owner, cfg.conqueredInitialLoyalty(), 0, -1L, today));
+                    villageId, owner, cfg.conqueredInitialLoyalty(), 0, -1L, today,
+                    ProsperityTier.NORMAL, 0, -1L));
         } else {
             VillageLoyaltyState cur = effectiveState(kingdomData, feudalData, owner, villageId, cfg);
             feudalData.putVillageState(new VillageLoyaltyState(villageId, owner, cur.loyalty(),
-                    cur.integrationDays(), cur.taxReliefUntilDay(), today));
+                    cur.integrationDays(), cur.taxReliefUntilDay(), today,
+                    cur.prosperityTier().stepDown(), 0, cur.raidCooldownUntilDay()));
         }
+    }
+
+    public static void onAttackerRaidDefeat(ServerLevel level, KingdomSavedData kingdomData, UUID sourceVillageId) {
+        if (level == null)
+            return;
+        onAttackerRaidDefeat(level, kingdomData, FeudalSavedData.get(level), sourceVillageId);
+    }
+
+    /**
+     * Applies defeat consequences to an attacking source village: a persistent raid recovery cooldown
+     * (applies to capitals and non-capitals alike) and an immediate loyalty drop for non-capital villages.
+     */
+    public static void onAttackerRaidDefeat(ServerLevel level, KingdomSavedData kingdomData,
+            FeudalSavedData feudalData, UUID sourceVillageId) {
+        FeudalConfig.Settings cfg = FeudalConfig.current();
+        if (level == null || kingdomData == null || feudalData == null || !cfg.enabled() || sourceVillageId == null)
+            return;
+        long today = Math.max(0L, kingdomData.day());
+        if (cfg.raidDefeatCooldownDays() > 0) {
+            feudalData.setVillageRaidCooldownUntilDay(sourceVillageId, today + cfg.raidDefeatCooldownDays());
+        }
+        UUID owner = kingdomData.owner(sourceVillageId);
+        if (owner == null)
+            return;
+        Kingdom kingdom = kingdomData.kingdom(owner);
+        if (kingdom == null || kingdom.fallen() || sourceVillageId.equals(kingdom.capital()))
+            return;
+        if (cfg.raidDefeatLoyaltyPenalty() > 0) {
+            VillageLoyaltyState cur = effectiveState(kingdomData, feudalData, owner, sourceVillageId, cfg);
+            int nextLoyalty = Math.clamp(cur.loyalty() - cfg.raidDefeatLoyaltyPenalty(), 0, 100);
+            feudalData.putVillageState(new VillageLoyaltyState(sourceVillageId, owner, nextLoyalty,
+                    cur.integrationDays(), cur.taxReliefUntilDay(), cur.lastRaidLossDay(),
+                    cur.prosperityTier(), cur.prosperityStreakDays(), cur.raidCooldownUntilDay()));
+        }
+    }
+
+    public record EmergencyTaxResult(long collected, long debtCleared, long deliveredToTreasury) {}
+
+    /** Player-ruler entry point to levy an Emergency War Tax. */
+    public static EmergencyTaxResult levyPlayerEmergencyWarTax(ServerPlayer player) {
+        ServerLevel level = player.serverLevel();
+        Kingdom kingdom = PoliticsService.ruledKingdom(player);
+        KingdomSavedData data = KingdomSavedData.get(level);
+        KingdomException.check(data.mayDecide(kingdom.id(), player.getUUID())
+                        && PoliticsService.reputation(level, kingdom, player.getUUID()) >= PoliticsService.DECISION_REPUTATION,
+                "millenairekingdoms.feudal.authority", "Current rule and reputation are required.");
+        return levyEmergencyWarTax(level, data, FeudalSavedData.get(level), kingdom.id(), FeudalConfig.current());
+    }
+
+    /**
+     * Levies an Emergency War Tax: collects {@code emergencyTaxGrossDays} days of gross tax immediately,
+     * pays down treasury debt first, and delivers any remainder to the capital treasury at the cost of
+     * {@code emergencyTaxLoyaltyCost} loyalty across all non-capital member villages.
+     */
+    public static EmergencyTaxResult levyEmergencyWarTax(ServerLevel level, KingdomSavedData data,
+            FeudalSavedData feudalData, UUID kingdomId, FeudalConfig.Settings cfg) {
+        FeudalConfig.Settings settings = cfg == null ? FeudalConfig.current() : cfg;
+        KingdomException.check(settings.enabled(), "millenairekingdoms.feudal.disabled",
+                "Feudal mechanics are currently disabled.");
+        Kingdom kingdom = data == null || kingdomId == null ? null : data.kingdom(kingdomId);
+        KingdomException.check(kingdom != null && kingdom.active() && !kingdom.fallen(),
+                "millenairekingdoms.feudal.invalid_kingdom", "Kingdom must be active.");
+        long currentDay = Math.max(0L, data.day());
+        long lastDay = feudalData.emergencyTaxLastDay(kingdomId);
+        KingdomException.check(lastDay < 0L || currentDay - lastDay >= settings.emergencyTaxCooldownDays(),
+                "millenairekingdoms.feudal.emergency_tax_cooldown",
+                "Emergency war tax is on cooldown until day %s.",
+                lastDay + settings.emergencyTaxCooldownDays());
+        long grossPerDay = EconomyService.grossDailyIncome(level, data, feudalData, kingdomId);
+        KingdomException.check(grossPerDay > 0L,
+                "millenairekingdoms.feudal.emergency_tax_no_income",
+                "Kingdom has no gross daily tax income to levy.");
+
+        long collected = grossPerDay * settings.emergencyTaxGrossDays();
+        for (UUID member : data.members(kingdomId)) {
+            if (member.equals(kingdom.capital()))
+                continue;
+            VillageLoyaltyState cur = effectiveState(data, feudalData, kingdomId, member, settings);
+            int nextLoyalty = Math.clamp(cur.loyalty() - settings.emergencyTaxLoyaltyCost(), 0, 100);
+            ProsperityTier nextTier = cur.prosperityTier();
+            if (nextTier == ProsperityTier.PROSPEROUS && nextLoyalty < settings.stableLoyaltyThreshold())
+                nextTier = ProsperityTier.STABLE;
+            else if (nextTier == ProsperityTier.STABLE && nextLoyalty < settings.unrestThreshold())
+                nextTier = ProsperityTier.NORMAL;
+            feudalData.putVillageState(new VillageLoyaltyState(member, kingdomId, nextLoyalty,
+                    cur.integrationDays(), cur.taxReliefUntilDay(), cur.lastRaidLossDay(),
+                    nextTier, 0, cur.raidCooldownUntilDay()));
+        }
+
+        feudalData.setEmergencyTaxLastDay(kingdomId, currentDay);
+        long debtCleared = feudalData.reduceTreasuryDebt(kingdomId, collected);
+        long excess = collected - debtCleared;
+        if (excess > 0L) {
+            feudalData.addCrownOwed(kingdomId, excess);
+            VassalService.deliverCrownOwed(level, data, feudalData, kingdomId);
+        }
+        return new EmergencyTaxResult(collected, debtCleared, excess);
     }
 }

@@ -5,7 +5,7 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 /** Server-side administrative prices in real deniers, separate from materials and existing taxes. */
 public final class RoyalEconomyConfig {
     public static final int DEFAULT_EXPEDITION_DISTANCE_OFFSET = 1000;
-    public static final int DEFAULT_EXPEDITION_STRENGTH_DIVISOR = 10_000;
+    public static final int DEFAULT_EXPEDITION_STRENGTH_DIVISOR = 4_000;
 
     public record Settings(int constructionFee, int shipmentBaseFee, int shipmentDistanceFee, int shipmentStackFee,
             int expeditionDistanceOffset, int expeditionStrengthDivisor) {

@@ -189,7 +189,12 @@ public final class VassalService {
                 : -4;
 
         int suzerainCrisisPenalty = 0;
-        if (LoyaltyService.isKingdomBankrupt(level, kingdomData, suzerain))
+        long suzerainDebt = feudalData != null ? feudalData.treasuryDebt(suzerain.id()) : 0L;
+        if (suzerainDebt > 250L)
+            suzerainCrisisPenalty += 4;
+        else if (suzerainDebt > 100L)
+            suzerainCrisisPenalty += 3;
+        else if (suzerainDebt > 0L || LoyaltyService.isKingdomBankrupt(level, kingdomData, feudalData, suzerain))
             suzerainCrisisPenalty += 2;
         boolean suzerainLosing = kingdomData.activeWars(suzerain.id()).stream().anyMatch(w
                 -> w.defenderKingdom().equals(suzerain.id())

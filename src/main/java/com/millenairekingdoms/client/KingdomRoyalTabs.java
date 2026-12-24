@@ -427,11 +427,31 @@ final class KingdomRoyalTabs {
         var completed = roads.getList("completed", Tag.TAG_COMPOUND);
         if (!completed.isEmpty()) {
             statusList.addWrapped(screen.font(), t("roads.completed_count", completed.size()), TITLE);
+            boolean canDecide = roads.getBoolean("canDecide");
             for (Tag raw : completed) {
                 CompoundTag c = (CompoundTag) raw;
+                UUID segId = c.getUUID("id");
+                boolean paused = c.getBoolean("pausedUpkeep");
+                long upkeep = c.getLong("upkeep");
+                Component rowText = paused
+                        ? KingdomScreen.tf("roads.completed_item_paused", "%s - %s (%s blk) [Paused: %sd/d]",
+                                c.getString("nameA"), c.getString("nameB"), c.getInt("total"), upkeep)
+                        : KingdomScreen.tf("roads.completed_item_upkeep", "%s - %s (%s blk) [%sd/d]",
+                                c.getString("nameA"), c.getString("nameB"), c.getInt("total"), upkeep);
+                if (canDecide) {
+                    statusList.add(rowText, paused ? MUTED : KingdomScreen.GOOD, false,
+                            () -> screen.send(new KingdomActionPayload(
+                                    "ROAD_TOGGLE_MAINTENANCE", Optional.of(segId), Optional.empty(),
+                                    paused ? 0L : 1L, "")));
+                } else {
+                    statusList.addWrapped(screen.font(), rowText, paused ? MUTED : KingdomScreen.GOOD);
+                }
+            }
+            if (canDecide) {
                 statusList.addWrapped(screen.font(),
-                        t("roads.completed_item", c.getString("nameA"), c.getString("nameB"), c.getInt("total")),
-                        KingdomScreen.GOOD);
+                        KingdomScreen.tf("roads.upkeep_toggle_hint",
+                                "Click a completed road to pause or resume upkeep (bonuses toggle off when paused)."),
+                        MUTED);
             }
         }
     }

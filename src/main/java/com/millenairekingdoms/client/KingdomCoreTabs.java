@@ -7,6 +7,7 @@ import static com.millenairekingdoms.client.KingdomScreen.TEXT;
 import static com.millenairekingdoms.client.KingdomScreen.TITLE;
 import static com.millenairekingdoms.client.KingdomScreen.coins;
 import static com.millenairekingdoms.client.KingdomScreen.t;
+import static com.millenairekingdoms.client.KingdomScreen.tf;
 
 import com.millenairekingdoms.client.KingdomScreen.RowList;
 import com.millenairekingdoms.client.KingdomScreen.Tab;
@@ -145,10 +146,9 @@ final class KingdomCoreTabs {
         boolean hasOrders = ruler && !orders.isEmpty();
         int ordersReserve = hasOrders ? 20 : 0;
         int raidReserve = screen.view.getList("raids", Tag.TAG_COMPOUND).isEmpty() ? 0 : 12;
-        int warBottomY = screen.bottom() - 18;
-        int ordersBarY = warBottomY - 20;
+        int ordersBarY = screen.bottom() - 18;
         int listTop = y;
-        int listBottom = warBottomY - 2 - ordersReserve - raidReserve;
+        int listBottom = (hasOrders ? ordersBarY - 2 : screen.bottom()) - raidReserve;
         int listHeight = Math.max(24, listBottom - listTop);
         int half = w / 2;
 
@@ -192,6 +192,13 @@ final class KingdomCoreTabs {
                 ry = screen.line(rx, ry, t("select_target"), rw, MUTED);
             ry += 2;
             ry = sourceButton(screen, rx, ry, rw);
+            screen.button(rx, ry, rw,
+                    t(screen.raidAutoResolve ? "raid_mode_auto" : "raid_mode_player"),
+                    b -> {
+                        screen.raidAutoResolve = !screen.raidAutoResolve;
+                        screen.rebuild();
+                    }, true, t("raid_mode_hint"));
+            ry += 18;
             long quotedCost = 0L;
             if (selected != null) {
                 CompoundTag effectiveSource = resolveEffectiveSource(screen, selected);
@@ -246,8 +253,11 @@ final class KingdomCoreTabs {
                             : null;
             int startBtnY = Math.min(ry, listBottom - 16);
             screen.button(rx, startBtnY, rw, t("start_raid"),
-                    b -> screen.send(KingdomActionPayload.of(
-                            "RAID", screen.selectedTarget, screen.selectedSource, confirmCost)),
+                    b -> screen.send(new KingdomActionPayload("RAID",
+                            Optional.ofNullable(screen.selectedTarget),
+                            Optional.ofNullable(screen.selectedSource),
+                            confirmCost,
+                            screen.raidAutoResolve ? "AUTO" : "PLAYER")),
                     selected != null && selected.getBoolean("ready") && sourceReady && canAfford, blockHint);
         } else {
             y = screen.line(x, y, t("ruler_only_raids"), w, MUTED);
@@ -256,7 +266,7 @@ final class KingdomCoreTabs {
         int ly = ruler ? listTop + listHeight + 1 : listTop;
         for (Tag tag : screen.view.getList("raids", Tag.TAG_COMPOUND)) {
             CompoundTag r = (CompoundTag) tag;
-            if (ly + 10 > (hasOrders ? ordersBarY : warBottomY))
+            if (ly + 10 > (hasOrders ? ordersBarY : screen.bottom()))
                 break;
             ly = screen.line(x, ly,
                     t(r.getBoolean("ours") ? "raid_ours" : "raid_theirs", r.getString("attacker"),
@@ -299,7 +309,6 @@ final class KingdomCoreTabs {
                     b -> screen.send(KingdomActionPayload.of("CANCEL_RAID", ordId)),
                     !ord.getBoolean("npc"), null);
         }
-        warControls(screen, selectedWarTag, warBottomY);
     }
 
     private static CompoundTag resolveEffectiveSource(KingdomScreen screen, CompoundTag target) {
@@ -359,92 +368,7 @@ final class KingdomCoreTabs {
         return y + 20;
     }
 
-    /** Declare or request war on a chosen kingdom (even while fighting elsewhere), and make or offer peace. */
-    private static void warControls(KingdomScreen screen, CompoundTag selectedWarTag, int y) {
-        boolean ruler = screen.view.getBoolean("isRuler");
-        CompoundTag rights = screen.view.getCompound("rights");
-        int x = screen.x0(), w = screen.contentWidth();
-        List<CompoundTag> others = new ArrayList<>();
-        UUID focus = screen.view.getUUID("focus");
-        for (Tag tag : screen.view.getList("kingdoms", Tag.TAG_COMPOUND)) {
-            CompoundTag k = (CompoundTag) tag;
-            if (!k.getUUID("id").equals(focus) && k.getBoolean("active") && !k.contains("war"))
-                others.add(k);
-        }
-        if (selectedWarTag != null && ruler) {
-            boolean attacking = selectedWarTag.getBoolean("attacking");
-            UUID warId = selectedWarTag.getUUID("id");
-            UUID oppId = selectedWarTag.hasUUID("opponentId") ? selectedWarTag.getUUID("opponentId") : null;
-            int peaceW = 68;
-            int tableW = 78;
-            screen.button(x, y, peaceW,
-                    t(attacking ? "make_peace"
-                                : selectedWarTag.getBoolean("peaceOffered") ? "peace_offered" : "offer_peace"),
-                    b -> screen.send(KingdomActionPayload.of("PEACE", oppId)),
-                    rights.contains("decideOk") && (attacking || !selectedWarTag.getBoolean("peaceOffered")),
-                    denied(screen, rights, "decide"));
-            boolean feudalOn = screen.view.getCompound("feudal").getBoolean("enabled");
-            screen.button(x + peaceW + 2, y, tableW, t("open_peace_table"), b -> {
-                screen.selectedPeaceWar = warId;
-                screen.diplomacySection = 2;
-                screen.navigate(Tab.DIPLOMACY);
-            }, feudalOn, null);
-            if (!others.isEmpty()) {
-                int used = peaceW + tableW + 6;
-                int declW = 92;
-                int selW = w - used - declW - 2;
-                int idx = 0;
-                for (int i = 0; i < others.size(); i++)
-                    if (others.get(i).getUUID("id").equals(screen.enemyKingdom))
-                        idx = i;
-                CompoundTag enemy = others.get(idx);
-                screen.enemyKingdom = enemy.getUUID("id");
-                int next = (idx + 1) % others.size();
-                Component label = t("against", enemy.getString("name"),
-                        enemy.contains("relation") ? enemy.getInt("relation") : "?");
-                screen.button(x + used, y, selW, label, b -> {
-                    screen.enemyKingdom = others.get(next).getUUID("id");
-                    screen.rebuild();
-                }, others.size() > 1, null);
-                UUID target = screen.enemyKingdom;
-                Component blocked = warBlockReason(enemy);
-                screen.button(x + w - declW, y, declW, t("declare_war"),
-                        b -> screen.send(KingdomActionPayload.of("DECLARE_WAR", target)),
-                        rights.contains("decideOk") && blocked == null,
-                        blocked != null ? blocked : denied(screen, rights, "decide"));
-            }
-            return;
-        }
-        if (others.isEmpty())
-            return;
-        int index = 0;
-        for (int i = 0; i < others.size(); i++)
-            if (others.get(i).getUUID("id").equals(screen.enemyKingdom))
-                index = i;
-        CompoundTag enemy = others.get(index);
-        screen.enemyKingdom = enemy.getUUID("id");
-        int next = (index + 1) % others.size();
-        Component label =
-                t("against", enemy.getString("name"), enemy.contains("relation") ? enemy.getInt("relation") : "?");
-        screen.button(x, y, w - 154, label, b -> {
-            screen.enemyKingdom = others.get(next).getUUID("id");
-            screen.rebuild();
-        }, others.size() > 1, null);
-        UUID target = screen.enemyKingdom;
-        Component blocked = warBlockReason(enemy);
-        if (ruler)
-            screen.button(x + w - 150, y, 150, t("declare_war"),
-                    b -> screen.send(KingdomActionPayload.of("DECLARE_WAR", target)),
-                    rights.contains("decideOk") && blocked == null,
-                    blocked != null ? blocked : denied(screen, rights, "decide"));
-        else
-            screen.button(x + w - 150, y, 150, t("request_war"),
-                    b -> screen.send(KingdomActionPayload.of("REQUEST_WAR", target)),
-                    rights.contains("requestOk") && blocked == null,
-                    blocked != null ? blocked : denied(screen, rights, "request"));
-    }
-
-    private static Component warBlockReason(CompoundTag enemy) {
+    static Component warBlockReason(CompoundTag enemy) {
         if (enemy.contains("truce"))
             return t("truce_until", enemy.getLong("truce"));
         if (enemy.getBoolean("ourVassal"))
@@ -614,7 +538,15 @@ final class KingdomCoreTabs {
         CompoundTag k = screen.view.getCompound("kingdom");
         CompoundTag rights = screen.view.getCompound("rights");
         int x = screen.x0(), y = screen.y0(), w = screen.contentWidth(), half = w / 2;
-        y = screen.line(x, y, t("total_income", coins(k.getLong("income"))), w);
+        long gross = k.contains("grossIncome") ? k.getLong("grossIncome") : k.getLong("income");
+        long vUpkeep = k.getLong("villageUpkeep");
+        long rUpkeep = k.getLong("roadUpkeep");
+        long netDaily = k.contains("netDaily") ? k.getLong("netDaily") : k.getLong("income");
+        String netStr = (netDaily >= 0 ? "+" : "") + signedCoins(netDaily);
+        y = screen.line(x, y,
+                tf("economy.budget_line", "Daily net: %s (Gross %s - Villages %s - Roads %s)",
+                        netStr, coins(gross), coins(vUpkeep), coins(rUpkeep)),
+                w, netDaily < 0 ? BAD : GOOD);
         CompoundTag feudalEcon = screen.view.getCompound("feudal");
         if (feudalEcon.getLong("tributeWithheld") > 0L || feudalEcon.getLong("obligationWithheld") > 0L) {
             y = screen.line(x, y, t("feudal_income_deductions",
@@ -622,58 +554,114 @@ final class KingdomCoreTabs {
                     coins(feudalEcon.getLong("tributeWithheld")),
                     coins(feudalEcon.getLong("obligationWithheld"))), w, MUTED);
         }
-        if (!k.contains("coins"))
+        long debt = k.getLong("treasuryDebt");
+        long netBal = k.contains("netBalance") ? k.getLong("netBalance") : k.getLong("coins");
+        if (!k.contains("coins")) {
             y = screen.line(x, y, t("storage_hidden"), w, MUTED);
-        else if (!k.getBoolean("storageLoaded"))
+        } else if (debt > 0L) {
+            y = screen.line(x, y,
+                    tf("economy.balance_debt", "Treasury: %s (DEBT: %s | Chest: %s)",
+                            signedCoins(netBal), coins(debt), coins(k.getLong("coins"))),
+                    w, BAD);
+        } else if (!k.getBoolean("storageLoaded")) {
             y = screen.line(x, y, t("storage_unloaded"), w, BAD);
-        else
+        } else {
             y = screen.line(x, y,
                     t("storage", coins(k.getLong("coins")), k.getInt("gold"), k.getInt("silver"), k.getInt("bronze")),
                     w);
-        y = screen.line(x, y, t("owed", coins(k.getLong("owed"))), w, k.getLong("owed") > 0 ? BAD : MUTED);
+        }
+        if (netDaily < 0L && !k.getString("topDeficitReason").isEmpty()) {
+            String reason = k.getString("topDeficitReason");
+            Component diag = "road".equals(reason)
+                    ? tf("economy.top_deficit_road", "Top drain: Royal Roads (-%s/day)", coins(rUpkeep))
+                    : tf("economy.top_deficit_village", "Top drain: %s (%s/day, %s)",
+                            k.getString("topDeficitName"), signedCoins(k.getLong("topDeficitNet")), reason);
+            y = screen.line(x, y, diag, w, BAD);
+        } else if (k.getLong("owed") > 0L) {
+            y = screen.line(x, y, t("owed", coins(k.getLong("owed"))), w, BAD);
+        }
         y += 2;
         screen.text(x, y, t("village_incomes"), TITLE, half);
-        RowList incomes = screen.list(x, y + 11, half - 4, screen.bottom() - (y + 11));
+        RowList incomes = screen.list(x, y + 11, half - 4, Math.max(40, screen.bottom() - (y + 11)));
         for (Tag tag : k.getList("members", Tag.TAG_COMPOUND)) {
             CompoundTag m = (CompoundTag) tag;
-            incomes.add(m.getBoolean("capital")
-                            ? t("income_capital", m.getString("name"), m.getInt("level"), m.getLong("income"))
-                            : t("income_row", m.getString("name"), m.getInt("level"), m.getLong("income")),
-                    TEXT, false, null);
+            String tierTag = switch (m.getInt("prosperityTier")) {
+                case 2 -> " [P]";
+                case 1 -> " [S]";
+                default -> "";
+            };
+            String mobTag = m.getBoolean("mobilized") ? " (-50%)" : "";
+            long mInc = m.getLong("income");
+            long mUpk = m.getLong("upkeep");
+            Component row = m.getBoolean("capital")
+                    ? tf("economy.income_capital_row", "%s (Lv%s)%s: +%s",
+                            m.getString("name"), m.getInt("level"), mobTag, mInc)
+                    : tf("economy.income_member_row", "%s (Lv%s)%s%s: +%s / -%s",
+                            m.getString("name"), m.getInt("level"), tierTag, mobTag, mInc, mUpk);
+            incomes.add(row, (!m.getBoolean("capital") && mInc < mUpk) ? BAD : TEXT, false, null);
         }
         int rx = x + half + 2, rw = w - half - 2, ry = y;
         screen.text(rx, ry, t("withdraw_title"), TITLE, rw);
         ry += 12;
         boolean allowed = rights.contains("withdrawOk");
+        boolean isRuler = k.contains("coins");
+        long playerCoins = k.getLong("playerCoins");
         screen.amountBox = new EditBox(screen.font(), rx, ry, rw - 46, 16, t("amount"));
         screen.amountBox.setFilter(s -> s.isEmpty() || s.matches("\\d{1,9}"));
         screen.amountBox.setValue(screen.amount);
         screen.amountBox.setHint(t("amount"));
         screen.widget(screen.amountBox);
         long all = k.getLong("coins");
+        long fillMax = debt > 0L && playerCoins > 0L ? Math.min(debt, playerCoins) : all;
         screen.button(rx + rw - 44, ry, 44, t("all"),
-                b -> screen.amountBox.setValue(Long.toString(all)), allowed && all > 0, null);
-        ry += 20;
-        // Preset amounts, never above the stock the server reported.
+                b -> screen.amountBox.setValue(Long.toString(fillMax)),
+                (allowed && all > 0) || (isRuler && playerCoins > 0), null);
+        ry += 19;
+        // Preset amounts
         long[] presets = {1, 10, 64, 640, 4096};
         int pw = (rw - 4 * 2) / presets.length;
         for (int i = 0; i < presets.length; i++) {
             long preset = presets[i];
             screen.button(rx + i * (pw + 2), ry, pw, Component.literal(coins(preset)),
-                    b -> screen.amountBox.setValue(Long.toString(preset)), allowed && preset <= all, null);
+                    b -> screen.amountBox.setValue(Long.toString(preset)),
+                    (allowed && preset <= all) || (isRuler && preset <= playerCoins), null);
         }
-        ry += 20;
-        screen.button(rx, ry, rw, t("withdraw"), b -> {
+        ry += 19;
+        int bw = (rw - 2) / 2;
+        screen.button(rx, ry, bw, t("withdraw"), b -> {
             String value = screen.amountBox.getValue();
             long n = value.isEmpty() ? 0 : Long.parseLong(value);
             screen.amount = value;
             screen.send(new KingdomActionPayload("WITHDRAW", Optional.empty(), Optional.empty(), n, ""));
         }, allowed && all > 0, allowed ? t("storage_empty") : denied(screen, rights, "withdraw"));
-        ry += 22;
-        if (!allowed)
-            screen.wrapped(rx, ry, denied(screen, rights, "withdraw"), rw, BAD, 4);
-        else
-            screen.wrapped(rx, ry, t("withdraw_note"), rw, MUTED, 4);
+        screen.button(rx + bw + 2, ry, rw - bw - 2, tf("economy.deposit_btn", "Deposit"), b -> {
+            String value = screen.amountBox.getValue();
+            long n = value.isEmpty() ? 0 : Long.parseLong(value);
+            screen.amount = value;
+            screen.send(new KingdomActionPayload("DEPOSIT", Optional.empty(), Optional.empty(), n, ""));
+        }, isRuler && playerCoins > 0, tf("economy.deposit_hint", "Deposit coins from inventory (clears debt first)."));
+        ry += 19;
+        boolean canTax = k.getBoolean("canEmergencyTax");
+        long taxCd = k.getLong("emergencyTaxCooldown");
+        Component taxTip = canTax
+                ? tf("economy.emergency_tax_hint", "Collect 3 days of gross tax immediately (-15 loyalty in all villages).")
+                : taxCd > 0L
+                        ? tf("economy.emergency_tax_cd", "On cooldown (%s day(s) remaining).", taxCd)
+                        : tf("economy.emergency_tax_unavailable", "Emergency war tax unavailable.");
+        screen.button(rx, ry, rw, tf("economy.emergency_tax_btn", "Emergency War Tax (-15 Loyalty)"),
+                b -> screen.send(KingdomActionPayload.of("EMERGENCY_TAX")), canTax, taxTip);
+        ry += 20;
+        if (ry + 12 < screen.bottom()) {
+            if (!allowed && debt <= 0L)
+                screen.wrapped(rx, ry, denied(screen, rights, "withdraw"), rw, BAD, 2);
+            else
+                screen.wrapped(rx, ry,
+                        tf("economy.player_coins_note", "Your purse: %s", coins(playerCoins)), rw, MUTED, 2);
+        }
+    }
+
+    private static String signedCoins(long amount) {
+        return amount < 0L ? "-" + coins(-amount) : coins(amount);
     }
 
     static void rulershipTab(KingdomScreen screen) {
@@ -742,7 +730,7 @@ final class KingdomCoreTabs {
         return screen.wrapped(x, y, denied(screen, rights, key), w, BAD, 2);
     }
 
-    private static Component denied(KingdomScreen screen, CompoundTag rights, String key) {
+    static Component denied(KingdomScreen screen, CompoundTag rights, String key) {
         if (!rights.contains(key))
             return null;
         String value = rights.getString(key);

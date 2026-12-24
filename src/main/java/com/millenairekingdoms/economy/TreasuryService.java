@@ -1,11 +1,14 @@
 package com.millenairekingdoms.economy;
 
+import com.millenairekingdoms.feudal.FeudalConfig;
+import com.millenairekingdoms.feudal.FeudalSavedData;
 import com.millenairekingdoms.kingdom.KingdomSavedData;
 import com.millenairekingdoms.kingdom.KingdomSavedData.Kingdom;
 import com.millenairekingdoms.politics.PoliticsService;
 import com.millenairekingdoms.util.KingdomException;
 import com.mojang.logging.LogUtils;
 import java.util.List;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.server.level.ServerLevel;
@@ -97,6 +100,208 @@ public final class TreasuryService {
         int s = (int) Math.min(stock.silver, rest / MoneyHelper.ARGENT_VALUE);
         rest -= (long) s * MoneyHelper.ARGENT_VALUE;
         return (long) g * MoneyHelper.OR_VALUE + (long) s * MoneyHelper.ARGENT_VALUE + Math.min(rest, stock.bronze);
+    }
+
+    /**
+     * Plans coins to remove to cover at least {@code amount} (exact when possible, otherwise breaking the smallest
+     * available higher denomination coin). Returns null if total stock value is less than {@code amount}.
+     */
+    public static Coins planCoinsWithChange(Coins stock, long amount) {
+        if (amount <= 0L || stock.value() < amount)
+            return null;
+        Coins exact = change(stock, amount);
+        if (exact != null)
+            return exact;
+        int g = (int) Math.min(stock.gold, amount / MoneyHelper.OR_VALUE);
+        long rest = amount - (long) g * MoneyHelper.OR_VALUE;
+        int s = (int) Math.min(stock.silver, rest / MoneyHelper.ARGENT_VALUE);
+        rest -= (long) s * MoneyHelper.ARGENT_VALUE;
+        int b = (int) Math.min(stock.bronze, rest);
+        rest -= b;
+        if (rest > 0L) {
+            if (stock.silver - s > 0) {
+                s += 1;
+                b = 0;
+            } else if (stock.gold - g > 0) {
+                g += 1;
+                s = 0;
+                b = 0;
+            } else {
+                return null;
+            }
+        }
+        return new Coins(g, s, b);
+    }
+
+    /** Splits an amount into canonical largest-first denominations (gold, silver, bronze). */
+    public static Coins splitDeniers(long amount) {
+        if (amount <= 0L)
+            return new Coins(0, 0, 0);
+        int g = (int) Math.min(Integer.MAX_VALUE, amount / MoneyHelper.OR_VALUE);
+        long rest = amount - (long) g * MoneyHelper.OR_VALUE;
+        int s = (int) (rest / MoneyHelper.ARGENT_VALUE);
+        rest -= (long) s * MoneyHelper.ARGENT_VALUE;
+        return new Coins(g, s, (int) rest);
+    }
+
+    /**
+     * Deducts up to {@code amount} deniers in real coins from the capital town hall's loaded storage.
+     * Breaks larger coins when needed and returns any change back into storage (or crownOwed if chests are full).
+     * Never loads chunks and rolls back cleanly if chest contents change mid-operation.
+     */
+    public static long deductFromStorage(ServerLevel level, Kingdom kingdom, long amount) {
+        if (level == null || kingdom == null || kingdom.fallen() || amount <= 0L)
+            return 0L;
+        if (!level.getServer().isSameThread() || !loaded(level, kingdom))
+            return 0L;
+        BuildingInventory storage = storage(level, kingdom);
+        if (storage == null)
+            return 0L;
+        Coins stock = stored(level, kingdom);
+        long target = Math.min(amount, stock.value());
+        if (target <= 0L)
+            return 0L;
+        Coins take = planCoinsWithChange(stock, target);
+        if (take == null)
+            return 0L;
+        int[] want = {take.gold, take.silver, take.bronze};
+        Item[] items = {gold(), silver(), bronze()};
+        int[] removed = new int[3];
+        for (int i = 0; i < 3; i++) {
+            if (want[i] <= 0)
+                continue;
+            removed[i] = storage.remove(level, items[i], want[i]);
+            if (removed[i] < want[i]) {
+                for (int j = 0; j <= i; j++)
+                    if (removed[j] > 0)
+                        storage.add(level, items[j], removed[j]);
+                EconomyService.markChanged(level, storage);
+                return 0L;
+            }
+        }
+        long changeBack = take.value() - target;
+        if (changeBack > 0L) {
+            long returned = EconomyService.deliverCoinsToStorage(level, storage, changeBack);
+            long unreturned = changeBack - returned;
+            if (unreturned > 0L)
+                FeudalSavedData.get(level).addCrownOwed(kingdom.id(), unreturned);
+        }
+        EconomyService.markChanged(level, storage);
+        return target;
+    }
+
+    /**
+     * Unified kingdom balance: stored loaded capital coins + pending deliveries - treasury debt.
+     * Negative values indicate net crown debt.
+     */
+    public static long netTreasuryBalance(
+            ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData, UUID kingdomId) {
+        Kingdom k = data == null || kingdomId == null ? null : data.kingdom(kingdomId);
+        long debt = (feudalData != null && FeudalConfig.current().enabled()) ? feudalData.treasuryDebt(kingdomId) : 0L;
+        long pending = (data != null ? data.owed(kingdomId) : 0L)
+                + (feudalData != null ? feudalData.crownOwed(kingdomId) : 0L);
+        long stored = (k != null && !k.fallen() && loaded(level, k)) ? stored(level, k).value() : 0L;
+        return stored + pending - debt;
+    }
+
+    public record DepositResult(long deposited, long debtCleared, long storedOrOwed) {}
+
+    /** Scans the player's main inventory for loose Millenaire coins. */
+    public static Coins playerCoins(ServerPlayer player) {
+        int g = 0;
+        int s = 0;
+        int b = 0;
+        Item gi = gold();
+        Item si = silver();
+        Item bi = bronze();
+        for (ItemStack stack : player.getInventory().items) {
+            if (stack.isEmpty())
+                continue;
+            if (stack.getItem() == gi)
+                g += stack.getCount();
+            else if (stack.getItem() == si)
+                s += stack.getCount();
+            else if (stack.getItem() == bi)
+                b += stack.getCount();
+        }
+        return new Coins(g, s, b);
+    }
+
+    /**
+     * Deposits real deniers from the ruler's inventory into the kingdom treasury.
+     * Clears treasury debt first; any surplus goes into loaded capital storage or pending crown deliveries.
+     */
+    public static DepositResult deposit(ServerPlayer player, long amount) {
+        ServerLevel level = player.serverLevel();
+        KingdomException.check(level.getServer().isSameThread(), "millenairekingdoms.treasury.thread",
+                "Treasury actions run on the server thread.");
+        Kingdom kingdom = PoliticsService.ruledKingdom(player);
+        KingdomException.check(amount > 0 && amount <= Integer.MAX_VALUE, "millenairekingdoms.treasury.amount",
+                "Choose an amount of at least one denier.");
+        Coins stock = playerCoins(player);
+        KingdomException.check(stock.value() >= amount, "millenairekingdoms.treasury.player_not_enough",
+                "You only hold %s in loose coins.", EconomyService.format(stock.value()));
+        Coins take = planCoinsWithChange(stock, amount);
+        KingdomException.check(take != null, "millenairekingdoms.treasury.no_change",
+                "Your coins cannot cover %s.", EconomyService.format(amount));
+        long changeBack = take.value() - amount;
+        Coins changeCoins = splitDeniers(changeBack);
+
+        int[] want = {take.gold, take.silver, take.bronze};
+        Item[] items = {gold(), silver(), bronze()};
+        int[] removed = new int[3];
+        NonNullList<ItemStack> inv = player.getInventory().items;
+        for (int i = 0; i < 3; i++) {
+            int left = want[i];
+            for (int slot = 0; slot < inv.size() && left > 0; slot++) {
+                ItemStack st = inv.get(slot);
+                if (!st.isEmpty() && st.getItem() == items[i]) {
+                    int takeNow = Math.min(left, st.getCount());
+                    st.shrink(takeNow);
+                    left -= takeNow;
+                    removed[i] += takeNow;
+                }
+            }
+            if (left > 0) {
+                for (int j = 0; j <= i; j++)
+                    if (removed[j] > 0)
+                        player.getInventory().add(new ItemStack(items[j], removed[j]));
+                player.getInventory().setChanged();
+                throw new KingdomException("millenairekingdoms.treasury.changed",
+                        "Your inventory changed; nothing was deposited.");
+            }
+        }
+        int[] give = {changeCoins.gold, changeCoins.silver, changeCoins.bronze};
+        for (int i = 0; i < 3; i++) {
+            int left = give[i];
+            while (left > 0) {
+                ItemStack st = new ItemStack(items[i], Math.min(left, items[i].getDefaultMaxStackSize()));
+                left -= st.getCount();
+                player.getInventory().add(st);
+                if (!st.isEmpty())
+                    player.drop(st, false);
+            }
+        }
+        player.getInventory().setChanged();
+
+        FeudalSavedData feudalData = FeudalSavedData.get(level);
+        long debtCleared = feudalData.reduceTreasuryDebt(kingdom.id(), amount);
+        long excess = amount - debtCleared;
+        if (excess > 0L) {
+            long delivered = 0L;
+            if (loaded(level, kingdom)) {
+                BuildingInventory storage = storage(level, kingdom);
+                if (storage != null)
+                    delivered = EconomyService.deliverCoinsToStorage(level, storage, excess);
+            }
+            long undelivered = excess - delivered;
+            if (undelivered > 0L)
+                feudalData.addCrownOwed(kingdom.id(), undelivered);
+        }
+        LOGGER.info("[Kingdoms] {} deposited {} to {} (debt cleared: {}, excess: {}).",
+                player.getGameProfile().getName(), EconomyService.format(amount), kingdom.name(),
+                EconomyService.format(debtCleared), EconomyService.format(excess));
+        return new DepositResult(amount, debtCleared, excess);
     }
 
     /** Whether the player's main inventory (36 slots) can take all these coins, simulated on copies. */
@@ -239,12 +444,17 @@ public final class TreasuryService {
         KingdomException.check(
                 id != null, "millenairekingdoms.treasury.not_ruler", "Only a kingdom's ruler can use its treasury.");
         var kingdom = data.kingdom(id);
+        var feudalData = FeudalConfig.current().enabled() ? FeudalSavedData.get(level) : null;
         var stock = stored(level, kingdom);
+        long netBalance = netTreasuryBalance(level, data, feudalData, id);
+        var budget = EconomyService.dailyBudget(level, data, feudalData, id);
         var problem = problemComponent(player);
-        var text = com.millenairekingdoms.localization.PublicText.of(
-                "%s treasury (capital town hall storage): %s (%s gold, %s silver, %s deniers) | daily income %s",
-                kingdom.name(), EconomyService.format(stock.value()), stock.gold(), stock.silver(), stock.bronze(),
-                EconomyService.format(EconomyService.dailyIncome(level, data, id)));
+        var text = net.minecraft.network.chat.Component.translatableWithFallback(
+                "millenairekingdoms.treasury.summary",
+                "%s treasury: %s (%s gold, %s silver, %s deniers in chest) | net daily %s%s (gross %s - upkeep %s)",
+                kingdom.name(), EconomyService.formatSigned(netBalance), stock.gold(), stock.silver(), stock.bronze(),
+                budget.netDaily() >= 0 ? "+" : "", EconomyService.formatSigned(budget.netDaily()),
+                EconomyService.format(budget.grossIncome()), EconomyService.format(budget.totalUpkeep()));
         if (data.owed(id) > 0)
             text.append(com.millenairekingdoms.localization.PublicText.of(
                     " | waiting for storage space: %s", EconomyService.format(data.owed(id))));
@@ -261,11 +471,16 @@ public final class TreasuryService {
         KingdomException.check(
                 id != null, "millenairekingdoms.treasury.not_ruler", "Only a kingdom's ruler can use its treasury.");
         Kingdom kingdom = data.kingdom(id);
+        FeudalSavedData feudalData = FeudalConfig.current().enabled() ? FeudalSavedData.get(level) : null;
         Coins stock = stored(level, kingdom);
+        long netBalance = netTreasuryBalance(level, data, feudalData, id);
+        var budget = EconomyService.dailyBudget(level, data, feudalData, id);
         String problem = problem(player);
-        return kingdom.name() + " treasury (capital town hall storage): " + EconomyService.format(stock.value()) + " ("
-                + stock.gold + " gold, " + stock.silver + " silver, " + stock.bronze + " deniers) | daily income "
-                + EconomyService.format(EconomyService.dailyIncome(level, data, id))
+        return kingdom.name() + " treasury: " + EconomyService.formatSigned(netBalance) + " ("
+                + stock.gold + " gold, " + stock.silver + " silver, " + stock.bronze + " deniers in chest) | net daily "
+                + (budget.netDaily() >= 0 ? "+" : "") + EconomyService.formatSigned(budget.netDaily())
+                + " (gross " + EconomyService.format(budget.grossIncome())
+                + " - upkeep " + EconomyService.format(budget.totalUpkeep()) + ")"
                 + (data.owed(id) > 0 ? " | waiting for storage space: " + EconomyService.format(data.owed(id)) : "")
                 + (problem == null ? "" : " | withdrawal not possible now: " + problem);
     }

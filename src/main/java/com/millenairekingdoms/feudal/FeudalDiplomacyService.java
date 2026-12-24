@@ -885,6 +885,9 @@ public final class FeudalDiplomacyService {
                 .sorted(Comparator.comparing(k -> k.id().toString()))
                 .toList();
         for (Kingdom k : realms) {
+            if (data.npcGoverned(k.id())) {
+                actions += adaptNpcEconomy(level, data, feudalData, k, day, cfg);
+            }
             if (!data.npcGoverned(k.id()) || data.activeWar(k.id()) != null)
                 continue;
             if (VassalService.activeContract(data, feudalData, k.id()) != null)
@@ -925,6 +928,121 @@ public final class FeudalDiplomacyService {
                         actions++;
                         break;
                     }
+                }
+            }
+        }
+        return actions;
+    }
+
+    private static int adaptNpcEconomy(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
+            Kingdom k, long day, FeudalConfig.Settings cfg) {
+        int actions = 0;
+        EconomyService.DailyBudget budget = EconomyService.dailyBudget(level, data, feudalData, k.id());
+        long debt = feudalData.treasuryDebt(k.id());
+        var roadCfg = com.millenairekingdoms.roads.RoadConfig.current();
+        var roadData = roadCfg.enabled() ? com.millenairekingdoms.roads.RoadSavedData.get(level) : null;
+
+        if (debt > 0L || budget.netDaily() < 0L) {
+            // 1. Pause costly >500-block completed roads starting from the most expensive segment.
+            if (roadData != null) {
+                var costlyRoads = roadData.segmentsForKingdom(k.id()).stream()
+                        .filter(seg -> seg.isCompleted()
+                                && k.id().equals(data.owner(seg.villageA()))
+                                && k.id().equals(data.owner(seg.villageB()))
+                                && com.millenairekingdoms.roads.RoadService.segmentDailyUpkeep(seg, roadCfg) > 0L)
+                        .sorted(Comparator.comparingLong(
+                                (com.millenairekingdoms.roads.RoadSavedData.RoadSegment seg)
+                                        -> com.millenairekingdoms.roads.RoadService.segmentDailyUpkeep(seg, roadCfg))
+                                .reversed()
+                                .thenComparing(com.millenairekingdoms.roads.RoadSavedData.RoadSegment::id))
+                        .toList();
+                for (var seg : costlyRoads) {
+                    if (budget.netDaily() >= 0L)
+                        break;
+                    try {
+                        com.millenairekingdoms.roads.RoadService.setRoadMaintenancePaused(
+                                level, data, k.id(), seg.id(), true);
+                        actions++;
+                        budget = EconomyService.dailyBudget(level, data, feudalData, k.id());
+                    } catch (RuntimeException ignored) {}
+                }
+            }
+
+            // 2. If still running a deficit, spin off the worst unprofitable Lv3+ non-capital village as a vassal.
+            if (budget.netDaily() < 0L
+                    && VassalService.activeContract(data, feudalData, k.id()) == null
+                    && feudalData.vassalsOf(k.id()).size() < cfg.maxVassalsPerSuzerain()
+                    && data.members(k.id()).size() >= 3) {
+                var connected = roadData != null ? roadData.connectedToCapital(data, k.id()) : java.util.Set.<UUID>of();
+                UUID worstId = null;
+                long worstNet = 0L;
+                for (UUID memberId : data.members(k.id())) {
+                    if (memberId.equals(k.capital()) || data.involves(memberId) || data.sourceBusy(memberId))
+                        continue;
+                    Village v = PoliticsService.village(level, memberId);
+                    if (v == null || v.getTownhall() == null || EconomyService.centerLevel(v) < cfg.vassalMinCapitalLevel())
+                        continue;
+                    long inc = EconomyService.memberDailyIncome(
+                            level, data, k, memberId, connected, roadCfg, feudalData, cfg);
+                    long upk = EconomyService.villageDailyUpkeep(level, data, feudalData, k.id(), memberId, day, cfg)
+                            .afterProsperity();
+                    long net = inc - upk;
+                    if (net < worstNet) {
+                        worstNet = net;
+                        worstId = memberId;
+                    }
+                }
+                if (worstId != null) {
+                    try {
+                        VassalService.createVassalFromVillage(
+                                level, data, feudalData, k.id(), worstId, null,
+                                cfg.vassalDefaultTributePercent(), cfg);
+                        actions++;
+                        budget = EconomyService.dailyBudget(level, data, feudalData, k.id());
+                    } catch (RuntimeException ignored) {}
+                }
+            }
+
+            // 3. Under severe debt (> 2x gross daily income), levy Emergency War Tax if avg loyalty is safe (>= 45).
+            debt = feudalData.treasuryDebt(k.id());
+            long lastTax = feudalData.emergencyTaxLastDay(k.id());
+            if (debt > 2L * Math.max(1L, budget.grossIncome())
+                    && (lastTax < 0L || day - lastTax >= cfg.emergencyTaxCooldownDays())) {
+                int sumLoyalty = 0;
+                int count = 0;
+                for (UUID memberId : data.members(k.id())) {
+                    if (memberId.equals(k.capital()))
+                        continue;
+                    sumLoyalty += LoyaltyService.effectiveState(data, feudalData, k.id(), memberId, cfg).loyalty();
+                    count++;
+                }
+                if (count > 0 && sumLoyalty / count >= 45) {
+                    try {
+                        LoyaltyService.levyEmergencyWarTax(level, data, feudalData, k.id(), cfg);
+                        actions++;
+                    } catch (RuntimeException ignored) {}
+                }
+            }
+        } else if (debt == 0L && budget.netDaily() >= 4L && roadData != null) {
+            // Recovered: resume at most one paused road segment if upkeep fits comfortably within half the surplus.
+            long maxResumeUpkeep = budget.netDaily() / 2L;
+            int step = Math.max(1, roadCfg.upkeepBlocksPerDenier());
+            var paused = roadData.segmentsForKingdom(k.id()).stream()
+                    .filter(seg -> seg.isPausedUpkeep()
+                            && k.id().equals(data.owner(seg.villageA()))
+                            && k.id().equals(data.owner(seg.villageB())))
+                    .sorted(Comparator.comparingInt(com.millenairekingdoms.roads.RoadSavedData.RoadSegment::totalBlocks))
+                    .toList();
+            for (var seg : paused) {
+                int excess = seg.totalBlocks() - roadCfg.upkeepFreeLengthBlocks();
+                long projectedUpkeep = excess <= 0 ? 0L : (long) (excess + step - 1) / step;
+                if (projectedUpkeep <= maxResumeUpkeep) {
+                    try {
+                        com.millenairekingdoms.roads.RoadService.setRoadMaintenancePaused(
+                                level, data, k.id(), seg.id(), false);
+                        actions++;
+                    } catch (RuntimeException ignored) {}
+                    break;
                 }
             }
         }

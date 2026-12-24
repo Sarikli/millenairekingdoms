@@ -226,9 +226,16 @@ public final class RoadGameTests {
                         "Transitive chain C -> B -> Capital must connect all 3 villages");
 
                 long roadIncome = EconomyService.dailyIncome(level, data, f.kingdom());
-                int expectedBonus = 3 * RoadConfig.current().connectedVillageDailyBonus();
+                RoadConfig.Settings roadCfg = RoadConfig.current();
+                long expectedRoadUpkeep = RoadService.segmentDailyUpkeep(segAB, roadCfg)
+                        + RoadService.segmentDailyUpkeep(segBC, roadCfg);
+                h.assertTrue(RoadService.kingdomRoadDailyUpkeep(level, data, f.kingdom()) == expectedRoadUpkeep
+                                && expectedRoadUpkeep == 2L,
+                        "Two 512-block road segments must incur 2 deniers/day upkeep, got " + expectedRoadUpkeep);
+                int expectedBonus = 3 * roadCfg.connectedVillageDailyBonus() - (int) expectedRoadUpkeep;
                 h.assertTrue(roadIncome == baseIncome + expectedBonus,
-                        "Expected +" + expectedBonus + " road income, got delta " + (roadIncome - baseIncome));
+                        "Expected net +" + expectedBonus + " road income (bonus 6 - upkeep 2), got delta "
+                                + (roadIncome - baseIncome));
 
                 // Verify shipment travel reduction between source (B) and target (C).
                 f.activate(true);

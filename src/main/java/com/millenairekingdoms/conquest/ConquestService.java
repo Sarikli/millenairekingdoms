@@ -182,13 +182,15 @@ public final class ConquestService {
         }
         if (!conquest)
             return;
-        if (!raid.victoryRecorded())
+        if (!raid.victoryRecorded()) {
             notify(level, raid,
                     com.millenairekingdoms.localization.PublicText.of("Conquest raid failed at %s%s", name(target),
                             raid.campaign() == null ? Component.literal(".")
                                                     : com.millenairekingdoms.localization.PublicText.of(
                                                               ". Progress remains %s/%s.", data.wins(raid.campaign()),
                                                               KingdomSavedData.requiredWins(raid.campaign()))));
+            com.millenairekingdoms.feudal.LoyaltyService.onAttackerRaidDefeat(level, data, raid.attacker());
+        }
         logBattle(level, raid, attacker, target);
         data.finish(raid, KingdomSavedData.Outcome.LOST);
     }

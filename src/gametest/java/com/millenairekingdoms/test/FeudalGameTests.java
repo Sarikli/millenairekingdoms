@@ -138,9 +138,13 @@ public final class FeudalGameTests {
                             + frontierIncomeRoad);
             long capitalIncome = EconomyService.memberDailyIncome(
                     level, data, feudal, k.id(), capital.getId().uuid());
-            h.assertTrue(EconomyService.dailyIncome(level, data, feudal, k.id())
+            h.assertTrue(EconomyService.grossDailyIncome(level, data, feudal, k.id())
                             == capitalIncome + nearIncome + frontierIncomeRoad,
-                    "Kingdom dailyIncome must equal sum of capital + authority-scaled members");
+                    "Kingdom grossDailyIncome must equal sum of capital + authority-scaled members");
+            var budget = EconomyService.dailyBudget(level, data, feudal, k.id());
+            h.assertTrue(budget.villageUpkeep() > 0L
+                            && budget.netDaily() == budget.grossIncome() - budget.villageUpkeep() - budget.roadUpkeep(),
+                    "Kingdom dailyBudget must subtract village and road upkeep from gross income");
             h.succeed();
         } finally {
             if (road != null)
@@ -275,8 +279,11 @@ public final class FeudalGameTests {
             VillageLoyaltyState cleared = feudal.villageState(member.getId().uuid());
             h.assertTrue(cleared != null && !cleared.isTaxReliefActive(expiredDay) && cleared.taxReliefUntilDay() == -1L,
                     "Expired tax relief marker must clear cleanly on the first post-relief day");
-            h.assertTrue(EconomyService.memberDailyIncome(level, data, feudal, k.id(), member.getId().uuid()) == 20L,
-                    "Member tax must restore cleanly once tax relief expires");
+            long postReliefIncome = EconomyService.memberDailyIncome(level, data, feudal, k.id(), member.getId().uuid());
+            long expectedPostRelief = Math.round(20L * cleared.prosperityTier().taxMultiplier());
+            h.assertTrue(postReliefIncome == expectedPostRelief,
+                    "Member tax must restore cleanly once tax relief expires (expected " + expectedPostRelief
+                            + " for tier " + cleared.prosperityTier() + ", got " + postReliefIncome + ")");
             h.succeed();
         } finally {
             remove(level, capital, member);
@@ -1667,6 +1674,98 @@ public final class FeudalGameTests {
         if (chest != null) {
             chest.setItem(0, new ItemStack(ModItems.DENIER_ARGENT.get(), 1));
             chest.setChanged();
+        }
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void hardcoreGovernanceDebtProsperityRoadUpkeepAndRaidDefeat(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village cap = village(level, "millenaire:norman", "HC Capital", base, 0, true); // Lv1 = 4d gross
+        Village farForeign = village(level, "millenaire:byzantines", "HC Far", base.offset(900, 0, 0), 0, false);
+        Village rivalCap = village(level, "millenaire:norman", "HC Rival", base.offset(1600, 0, 0), 2, true);
+        try {
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            var k = data.create("HC Realm " + UUID.randomUUID().toString().substring(0, 6), cap.getId().uuid());
+            data.attach(k.id(), farForeign.getId().uuid());
+            var rival = data.create("HC Rival " + UUID.randomUUID().toString().substring(0, 6), rivalCap.getId().uuid());
+
+            // 1. Per-segment road upkeep (>500 blocks) and PAUSED_UPKEEP toggle.
+            var roadCfg = com.millenairekingdoms.roads.RoadConfig.current();
+            var segShort = new RoadSegment(UUID.randomUUID(), k.id(), cap.getId().uuid(), farForeign.getId().uuid(),
+                    "millenaire:norman", cap.getVillageTypeId().toString(),
+                    List.of(new Waypoint(base.getX(), base.getZ()), new Waypoint(base.getX() + 400, base.getZ())),
+                    500, 500, Status.COMPLETED, 0L, 0L, 0L);
+            var segLong = new RoadSegment(UUID.randomUUID(), k.id(), cap.getId().uuid(), farForeign.getId().uuid(),
+                    "millenaire:norman", cap.getVillageTypeId().toString(),
+                    List.of(new Waypoint(base.getX(), base.getZ()), new Waypoint(base.getX() + 750, base.getZ())),
+                    751, 751, Status.COMPLETED, 0L, 0L, 0L);
+            h.assertTrue(com.millenairekingdoms.roads.RoadService.segmentDailyUpkeep(segShort, roadCfg) == 0L,
+                    "500-block road segment must cost 0 upkeep");
+            h.assertTrue(com.millenairekingdoms.roads.RoadService.segmentDailyUpkeep(segLong, roadCfg) == 2L,
+                    "751-block road segment must cost ceil((751-500)/250)=2 upkeep");
+            segLong.setStatus(Status.PAUSED_UPKEEP);
+            h.assertTrue(com.millenairekingdoms.roads.RoadService.segmentDailyUpkeep(segLong, roadCfg) == 0L,
+                    "Paused road segment must cost 0 upkeep");
+
+            // 2. Unrest + distance + foreign upkeep produces negative daily budget.
+            feudal.putVillageState(new VillageLoyaltyState(farForeign.getId().uuid(), k.id(), 15, 0, -1L, -1L));
+            var budget = EconomyService.dailyBudget(level, data, feudal, k.id());
+            h.assertTrue(budget.villageUpkeep() >= 10L && budget.netDaily() < 0L,
+                    "Distant foreign critical-unrest village must produce negative daily budget, got net="
+                            + budget.netDaily() + " upkeep=" + budget.villageUpkeep());
+
+            // 3. Physical coin deduction with silver -> bronze change-making.
+            seedCoin(level, cap); // 1 silver = 64d
+            long deducted = com.millenairekingdoms.economy.TreasuryService.deductFromStorage(level, k, 5L);
+            long left = com.millenairekingdoms.economy.TreasuryService.stored(level, k).value();
+            h.assertTrue(deducted == 5L && left == 59L,
+                    "Deducting 5d from 1 silver chest must break change cleanly (deducted="
+                            + deducted + ", left=" + left + ")");
+
+            // 4. Escalating debt loyalty penalty.
+            h.assertTrue(LoyaltyService.debtLoyaltyPenalty(10L, false, cfg) == 3
+                            && LoyaltyService.debtLoyaltyPenalty(75L, false, cfg) == 4
+                            && LoyaltyService.debtLoyaltyPenalty(200L, false, cfg) == 5
+                            && LoyaltyService.debtLoyaltyPenalty(400L, false, cfg) == 6,
+                    "Debt loyalty penalty must escalate -3/-4/-5/-6");
+
+            // 5. Prosperity progression & Tuzak 2 (war declaration does not demote on day 1).
+            long d = 10L;
+            data.startDay(d, java.util.Map.of());
+            feudal.putVillageState(new VillageLoyaltyState(
+                    farForeign.getId().uuid(), k.id(), 95, 60, -1L, -1L,
+                    FeudalSavedData.ProsperityTier.PROSPEROUS, 0, -1L));
+            data.declareWar(k.id(), rival.id(), d * 24000L);
+            LoyaltyService.stepDay(level, data, feudal, d + 1L, cfg);
+            var afterWarDay1 = feudal.villageState(farForeign.getId().uuid());
+            h.assertTrue(afterWarDay1 != null
+                            && afterWarDay1.prosperityTier() == FeudalSavedData.ProsperityTier.PROSPEROUS,
+                    "Declaring war must not immediately demote a Prosperous village on day 1 (Tuzak 2)");
+
+            // 6. Emergency War Tax clears debt first, lowers loyalty by 15, sets cooldown.
+            feudal.addTreasuryDebt(k.id(), 100L);
+            int loyBeforeTax = afterWarDay1.loyalty();
+            var taxRes = LoyaltyService.levyEmergencyWarTax(level, data, feudal, k.id(), cfg);
+            int loyAfterTax = feudal.villageState(farForeign.getId().uuid()).loyalty();
+            h.assertTrue(taxRes.collected() > 0L && taxRes.debtCleared() == Math.min(100L, taxRes.collected())
+                            && loyAfterTax == Math.max(0, loyBeforeTax - cfg.emergencyTaxLoyaltyCost()),
+                    "Emergency war tax must collect 3x gross, clear debt first, and apply -15 loyalty");
+
+            // 7. Attacker raid defeat applies -5 loyalty on non-capital and 2d cooldown on capital & non-capital.
+            LoyaltyService.onAttackerRaidDefeat(level, data, feudal, farForeign.getId().uuid());
+            LoyaltyService.onAttackerRaidDefeat(level, data, feudal, cap.getId().uuid());
+            h.assertTrue(feudal.villageState(farForeign.getId().uuid()).loyalty()
+                                    == Math.max(0, loyAfterTax - cfg.raidDefeatLoyaltyPenalty())
+                            && feudal.isVillageRaidOnCooldown(farForeign.getId().uuid(), d)
+                            && feudal.isVillageRaidOnCooldown(cap.getId().uuid(), d)
+                            && !feudal.isVillageRaidOnCooldown(cap.getId().uuid(), d + cfg.raidDefeatCooldownDays()),
+                    "Attacker raid defeat must drop non-capital loyalty by 5 and apply 2d cooldown to capital and members");
+            h.succeed();
+        } finally {
+            remove(level, cap, farForeign, rivalCap);
         }
     }
 

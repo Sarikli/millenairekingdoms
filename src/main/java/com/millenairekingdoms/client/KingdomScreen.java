@@ -40,6 +40,7 @@ public final class KingdomScreen extends Screen {
     private Tab tab = lastTab;
     UUID selectedTarget, selectedSource, selectedKingdom, selectedRequest, joinKingdom, enemyKingdom;
     UUID selectedWar, selectedOrder;
+    boolean raidAutoResolve;
     String amount = "", kingdomName = "";
     boolean confirmAbdicate;
     boolean confirmConstructionCancel;

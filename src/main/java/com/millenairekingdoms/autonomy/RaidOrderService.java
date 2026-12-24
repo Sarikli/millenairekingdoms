@@ -260,6 +260,9 @@ public final class RaidOrderService {
                 LOGGER.warn("[Kingdoms] Defeated army {} fee acknowledgement deferred: {}", orderId,
                         deferred.getMessage());
             }
+            if (order.source() != null) {
+                com.millenairekingdoms.feudal.LoyaltyService.onAttackerRaidDefeat(level, data, order.source());
+            }
             data.removeOrder(order.id());
             WAITING.remove(order.id());
             LOGGER.info("[Kingdoms] Conquest order {} failed: its army was defeated on the road.", order.id());
@@ -292,10 +295,15 @@ public final class RaidOrderService {
      * order waits (for example until the target village is loaded) and expires after ORDER_LIFETIME.
      */
     public static Attempt order(ServerPlayer player, UUID targetId, UUID sourceId) {
-        return order(player, targetId, sourceId, 0L);
+        return order(player, targetId, sourceId, 0L, false);
     }
 
     public static Attempt order(ServerPlayer player, UUID targetId, UUID sourceId, long expectedCost) {
+        return order(player, targetId, sourceId, expectedCost, false);
+    }
+
+    public static Attempt order(
+            ServerPlayer player, UUID targetId, UUID sourceId, long expectedCost, boolean autoResolve) {
         ServerLevel level = player.serverLevel();
         var data = KingdomSavedData.get(level);
         ConquestService.reconcile(level);
@@ -306,6 +314,16 @@ public final class RaidOrderService {
         KingdomException.check(source != null, "millenairekingdoms.raid.no_source",
                 "No village of your kingdom is ready to raid %s (raiders at home and enough strength are needed).",
                 PoliticsService.name(target));
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            long today = Math.max(0L, data.day());
+            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            long until = feudalData.villageRaidCooldownUntilDay(source.getId().uuid());
+            if (until >= 0L && today < until) {
+                throw new KingdomException("millenairekingdoms.raid.source_cooldown",
+                        "%s is recovering from a recent raid defeat (%s day(s) remaining).",
+                        PoliticsService.name(source), until - today);
+            }
+        }
         var quote = ExpeditionPricingService.quote(level, data, kingdom.id(), source, target, false);
         if (expectedCost > 0 && quote.cost() != expectedCost) {
             throw new KingdomException("millenairekingdoms.raid.price_changed",
@@ -332,6 +350,10 @@ public final class RaidOrderService {
         try {
             order = data.addOrder(orderId, kingdom.id(), targetId, source.getId().uuid(), player.getUUID(), now, now,
                     now + ORDER_LIFETIME, quote.cost(), quote.strength());
+            if (autoResolve) {
+                data.setOrderAutoResolve(order.id(), true);
+                order = data.order(order.id());
+            }
         } catch (RuntimeException addFailed) {
             payments.refundPlayer(player, orderId);
             throw addFailed;
@@ -351,6 +373,14 @@ public final class RaidOrderService {
     /** Creates an NPC-governed paid expedition order after verifying reserve H >= C + R. */
     public static RaidOrder orderNpc(ServerLevel level, KingdomSavedData data, UUID kingdomId, UUID targetId,
             UUID sourceId, long dueGameTime, long expiresGameTime) {
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            long debt = feudalData.treasuryDebt(kingdomId);
+            if (debt > 0L)
+                throw new IllegalStateException("Kingdom treasury is in debt (" + debt + "); cannot launch expedition");
+            if (feudalData.isVillageRaidOnCooldown(sourceId, Math.max(0L, data.day())))
+                throw new IllegalStateException("Source village is recovering from a recent raid defeat");
+        }
         Village target = PoliticsService.village(level, targetId);
         Village source = PoliticsService.village(level, sourceId);
         var quote = ExpeditionPricingService.quote(level, data, kingdomId, source, target, true);
@@ -376,6 +406,12 @@ public final class RaidOrderService {
         ServerLevel level = player.serverLevel();
         var data = KingdomSavedData.get(level);
         Kingdom kingdom = PoliticsService.ruledKingdom(player);
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            long debt = com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(kingdom.id());
+            KingdomException.check(debt <= 0L, "millenairekingdoms.economy.in_debt",
+                    "Treasury is in debt (%s); clear debt before ordering new expeditions.",
+                    EconomyService.formatSigned(-debt));
+        }
         Village target = PoliticsService.village(level, targetId);
         var type = target == null ? null : ModCultures.getVillageType(target.getVillageTypeId());
         KingdomException.check(type != null && !type.loneBuilding() && target.getTownhall() != null,
@@ -402,6 +438,14 @@ public final class RaidOrderService {
                     "millenairekingdoms.raid.foreign_source", "The raiding village must belong to your kingdom.");
             KingdomException.check(!data.sourceBusy(sourceId), "millenairekingdoms.raid.source_busy",
                     "%s already has a conquest raid waiting or under way.", PoliticsService.name(source));
+            if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+                long today = Math.max(0L, data.day());
+                long until = com.millenairekingdoms.feudal.FeudalSavedData.get(level)
+                        .villageRaidCooldownUntilDay(sourceId);
+                KingdomException.check(until < 0L || today >= until, "millenairekingdoms.raid.source_cooldown",
+                        "%s is recovering from a recent raid defeat (%s day(s) remaining).",
+                        PoliticsService.name(source), Math.max(1L, until - today));
+            }
             String problem = Military.problem(data, source, target);
             KingdomException.check(problem == null, "millenairekingdoms.raid.source_not_ready", "%s is not ready: %s.",
                     PoliticsService.name(source), problem);
@@ -458,6 +502,8 @@ public final class RaidOrderService {
         if (receipt != null && receipt.outcome() == KingdomSavedData.Outcome.WON) {
             com.millenairekingdoms.feudal.LoyaltyService.onRaidDefeat(
                     level, data, receipt.target(), receipt.transferred());
+        } else if (!attackerWon) {
+            com.millenairekingdoms.feudal.LoyaltyService.onAttackerRaidDefeat(level, data, source.getId().uuid());
         }
         com.millenairekingdoms.march.MarchService.finishArmy(level, order.id());
         acknowledgeOrderPayment(level, data, order);

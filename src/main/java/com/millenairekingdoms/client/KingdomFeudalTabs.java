@@ -99,19 +99,28 @@ final class KingdomFeudalTabs {
         }
         int dy = y + 13 + listH;
         if (selVillage != null) {
+            int pTier = selVillage.getInt("prosperityTier");
+            String tierLabel = pTier == 2 ? "Prosperous" : pTier == 1 ? "Stable" : "Normal";
+            long upkeep = selVillage.getLong("upkeep");
+            long raidCd = selVillage.getLong("raidCooldownLeft");
             screen.line(x, dy, t("feudal.village_detail", selVillage.getInt("authorityPct"),
                     selVillage.getInt("integrationPct"), selVillage.getString("seatName"),
                     selVillage.getInt("distance")), lw, TEXT);
             dy += 11;
             Component line2;
-            if (selVillage.getBoolean("taxRelief")) {
+            if (raidCd > 0L) {
+                line2 = tf("feudal.prosperity_cd", "%s | -%sd/d | Raid cd %sd", tierLabel, upkeep, raidCd);
+            } else if (selVillage.getBoolean("taxRelief")) {
                 line2 = t("feudal.relief_active", selVillage.getLong("taxReliefUntil"),
                         selVillage.getInt("taxReliefBonus"));
             } else {
-                line2 = t("feudal.factors", selVillage.getInt("roadBonus") + selVillage.getInt("peaceBonus"),
+                line2 = tf("feudal.prosperity_line", "%s | -%sd/d | +%s / -%s",
+                        tierLabel, upkeep,
+                        selVillage.getInt("roadBonus") + selVillage.getInt("peaceBonus"),
                         selVillage.getInt("distPenalty") + selVillage.getInt("cultPenalty"));
             }
-            screen.line(x, dy, line2, lw, selVillage.getBoolean("taxRelief") ? GOOD : MUTED);
+            screen.line(x, dy, line2, lw,
+                    raidCd > 0L ? BAD : selVillage.getBoolean("taxRelief") ? GOOD : MUTED);
             UUID vId = selVillage.getUUID("id");
             boolean canRelief = selVillage.getBoolean("canGrantRelief");
             screen.button(x, screen.bottom() - 18, lw, t("feudal.tax_relief"),
@@ -352,44 +361,81 @@ final class KingdomFeudalTabs {
 
         if (selectedRealm != null && !selectedRealm.getUUID("id").equals(focus)) {
             UUID targetId = selectedRealm.getUUID("id");
+            boolean atWarWithTarget = selectedRealm.contains("war");
             boolean isAlly = selectedRealm.contains("pactUntil");
             boolean isVassal = selectedRealm.getBoolean("ourVassal");
             boolean isSuz = selectedRealm.getBoolean("ourSuzerain");
+            boolean ruler = screen.view.getBoolean("isRuler");
+            CompoundTag rights = screen.view.getCompound("rights");
             String relStr = selectedRealm.contains("relation")
                     ? Integer.toString(selectedRealm.getInt("relation")) : "?";
             ry = screen.line(rx, ry, t("feudal.target_realm", selectedRealm.getString("name"), relStr), rw, TITLE);
-            if (feudalOn) {
-                int halfBtn = (rw - 2) / 2;
-                int defaultPct = feudal.getInt("defaultTributePercent");
-                if (isAlly) {
+            int halfBtn = (rw - 2) / 2;
+            if (atWarWithTarget) {
+                CompoundTag warTag = findById(screen.view.getList("wars", Tag.TAG_COMPOUND), "opponentId", targetId);
+                if (warTag != null && ruler) {
+                    boolean attacking = warTag.getBoolean("attacking");
+                    boolean peaceOffered = warTag.getBoolean("peaceOffered");
+                    UUID warId = warTag.getUUID("id");
                     screen.button(rx, ry, halfBtn,
-                            t(screen.confirmPactBreak ? "feudal.confirm_break_pact" : "feudal.break_pact"), b -> {
-                                if (screen.confirmPactBreak) {
-                                    screen.confirmPactBreak = false;
-                                    screen.send(KingdomActionPayload.of("FEUDAL_PACT_BREAK", targetId));
-                                } else {
-                                    screen.confirmPactBreak = true;
-                                    screen.rebuild();
-                                }
-                            }, canDecide, canDecide ? null : t("feudal.ruler_only"));
-                } else {
-                    screen.button(rx, ry, halfBtn, t("feudal.propose_pact"),
-                            b -> screen.send(KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", targetId)),
+                            t(attacking ? "make_peace" : peaceOffered ? "peace_offered" : "offer_peace"),
+                            b -> screen.send(KingdomActionPayload.of("PEACE", targetId)),
+                            rights.contains("decideOk") && (attacking || !peaceOffered),
+                            KingdomCoreTabs.denied(screen, rights, "decide"));
+                    screen.button(rx + halfBtn + 2, ry, rw - halfBtn - 2, t("open_peace_table"), b -> {
+                        screen.selectedPeaceWar = warId;
+                        screen.diplomacySection = 2;
+                        screen.rebuild();
+                    }, feudalOn, null);
+                    ry += 20;
+                }
+            } else {
+                int defaultPct = feudal.getInt("defaultTributePercent");
+                if (feudalOn) {
+                    if (isAlly) {
+                        screen.button(rx, ry, halfBtn,
+                                t(screen.confirmPactBreak ? "feudal.confirm_break_pact" : "feudal.break_pact"), b -> {
+                                    if (screen.confirmPactBreak) {
+                                        screen.confirmPactBreak = false;
+                                        screen.send(KingdomActionPayload.of("FEUDAL_PACT_BREAK", targetId));
+                                    } else {
+                                        screen.confirmPactBreak = true;
+                                        screen.rebuild();
+                                    }
+                                }, canDecide, canDecide ? null : t("feudal.ruler_only"));
+                    } else {
+                        screen.button(rx, ry, halfBtn, t("feudal.propose_pact"),
+                                b -> screen.send(KingdomActionPayload.of("FEUDAL_PACT_PROPOSE", targetId)),
+                                canDecide && !hasSuz && !isVassal && !isSuz,
+                                canDecide ? null : t("feudal.ruler_only"));
+                    }
+                    screen.button(rx + halfBtn + 2, ry, rw - halfBtn - 2, t("feudal.offer_vassal"),
+                            b -> screen.send(KingdomActionPayload.of(
+                                    "FEUDAL_OFFER_VASSALAGE", targetId, null, defaultPct)),
                             canDecide && !hasSuz && !isVassal && !isSuz,
                             canDecide ? null : t("feudal.ruler_only"));
+                    ry += 18;
+                    screen.button(rx, ry, halfBtn, t("feudal.request_protection"),
+                            b -> screen.send(KingdomActionPayload.of(
+                                    "FEUDAL_REQUEST_PROTECTION", targetId, null, defaultPct)),
+                            canDecide && !hasSuz && !isVassal && !isSuz
+                                    && screen.view.getList("wars", Tag.TAG_COMPOUND).isEmpty(),
+                            canDecide ? null : t("feudal.ruler_only"));
                 }
-                screen.button(rx + halfBtn + 2, ry, rw - halfBtn - 2, t("feudal.offer_vassal"),
-                        b -> screen.send(KingdomActionPayload.of(
-                                "FEUDAL_OFFER_VASSALAGE", targetId, null, defaultPct)),
-                        canDecide && !hasSuz && !isVassal && !isSuz,
-                        canDecide ? null : t("feudal.ruler_only"));
-                ry += 18;
-                screen.button(rx, ry, rw, t("feudal.request_protection"),
-                        b -> screen.send(KingdomActionPayload.of(
-                                "FEUDAL_REQUEST_PROTECTION", targetId, null, defaultPct)),
-                        canDecide && !hasSuz && !isVassal && !isSuz
-                                && screen.view.getList("wars", Tag.TAG_COMPOUND).isEmpty(),
-                        canDecide ? null : t("feudal.ruler_only"));
+                Component blocked = KingdomCoreTabs.warBlockReason(selectedRealm);
+                int warBtnX = feudalOn ? rx + halfBtn + 2 : rx;
+                int warBtnW = feudalOn ? rw - halfBtn - 2 : rw;
+                if (ruler) {
+                    screen.button(warBtnX, ry, warBtnW, t("declare_war"),
+                            b -> screen.send(KingdomActionPayload.of("DECLARE_WAR", targetId)),
+                            rights.contains("decideOk") && blocked == null,
+                            blocked != null ? blocked : KingdomCoreTabs.denied(screen, rights, "decide"));
+                } else {
+                    screen.button(warBtnX, ry, warBtnW, t("request_war"),
+                            b -> screen.send(KingdomActionPayload.of("REQUEST_WAR", targetId)),
+                            rights.contains("requestOk") && blocked == null,
+                            blocked != null ? blocked : KingdomCoreTabs.denied(screen, rights, "request"));
+                }
                 ry += 20;
             }
         }

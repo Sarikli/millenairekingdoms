@@ -42,6 +42,8 @@ public final class KingdomActions {
         RAID_MODE,
         CANCEL_RAID,
         WITHDRAW,
+        DEPOSIT,
+        EMERGENCY_TAX,
         CONSTRUCTION_SELECT,
         CONSTRUCTION_ORDER,
         CONSTRUCTION_RESUME,
@@ -55,6 +57,7 @@ public final class KingdomActions {
         SHIPMENT_CANCEL,
         ROAD_BUILD,
         ROAD_CANCEL,
+        ROAD_TOGGLE_MAINTENANCE,
         FEUDAL_TAX_RELIEF,
         FEUDAL_VASSAL_CREATE,
         FEUDAL_VASSAL_TRANSFER,
@@ -170,10 +173,14 @@ public final class KingdomActions {
                 yield ok("founded", "You founded and rule %s.", k.name());
             }
             case RAID -> {
-                var attempt = RaidOrderService.order(player, nonNull(first), second, r.amount());
+                boolean autoResolve = "AUTO".equalsIgnoreCase(r.text());
+                var attempt = RaidOrderService.order(player, nonNull(first), second, r.amount(), autoResolve);
                 yield attempt.status() == RaidOrderService.Status.STARTED
                         ? ok("raid_started", "Conquest raid started.")
-                        : ok("raid_waiting", "Conquest raid ordered; it starts when possible (%s).", attempt.reason());
+                        : attempt.status() == RaidOrderService.Status.RESOLVED
+                                ? ok("raid_started", "Conquest raid resolved.")
+                                : ok("raid_waiting", "Conquest raid ordered; it starts when possible (%s).",
+                                        attempt.reason());
             }
             case RAID_MODE -> {
                 boolean auto = RaidOrderService.setAutoResolve(player, first, r.amount() != 0L);
@@ -190,6 +197,17 @@ public final class KingdomActions {
             case WITHDRAW ->
                 ok("withdrew", "You took %s from the capital's town hall storage.",
                         EconomyService.format(TreasuryService.withdraw(player, r.amount())));
+            case DEPOSIT -> {
+                var res = TreasuryService.deposit(player, r.amount());
+                yield ok("deposited", "Deposited %s into the treasury (debt cleared: %s).",
+                        EconomyService.format(res.deposited()), EconomyService.format(res.debtCleared()));
+            }
+            case EMERGENCY_TAX -> {
+                var res = com.millenairekingdoms.feudal.LoyaltyService.levyPlayerEmergencyWarTax(player);
+                yield ok("emergency_tax",
+                        "Emergency war tax collected %s (debt cleared: %s); member villages lost loyalty.",
+                        EconomyService.format(res.collected()), EconomyService.format(res.debtCleared()));
+            }
             case CONSTRUCTION_SELECT -> {
                 RoyalConstructionView.select(player, nonNull(first));
                 yield null;
@@ -238,6 +256,18 @@ public final class KingdomActions {
             case ROAD_CANCEL -> {
                 com.millenairekingdoms.roads.RoadService.cancelPlayerRoad(player);
                 yield ok("road_cancelled", "Active royal road project cancelled.");
+            }
+            case ROAD_TOGGLE_MAINTENANCE -> {
+                boolean pause = r.amount() != 0L;
+                var seg = com.millenairekingdoms.roads.RoadService.togglePlayerRoadMaintenance(
+                        player, nonNull(first), pause);
+                yield pause
+                        ? ok("road_maintenance_paused",
+                                "Road maintenance paused (%s blocks): upkeep and road bonuses disabled.",
+                                seg.totalBlocks())
+                        : ok("road_maintenance_resumed",
+                                "Road maintenance resumed (%s blocks): upkeep and road bonuses active.",
+                                seg.totalBlocks());
             }
             case FEUDAL_TAX_RELIEF -> {
                 var ruled = PoliticsService.ruledKingdom(player);

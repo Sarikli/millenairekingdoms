@@ -28,10 +28,10 @@ public final class ExpeditionPricingGameTests {
         int[] distances = {500, 1000, 2000, 4000};
         int[] strengths = {40, 100, 200, 400};
         long[][] expected = {
-                {6, 15, 30, 60},
-                {8, 20, 40, 80},
-                {12, 30, 60, 120},
+                {15, 38, 75, 150},
                 {20, 50, 100, 200},
+                {30, 75, 150, 300},
+                {50, 125, 250, 500},
         };
         for (int di = 0; di < distances.length; di++) {
             for (int si = 0; si < strengths.length; si++) {
@@ -41,8 +41,8 @@ public final class ExpeditionPricingGameTests {
                                 + actual);
             }
         }
-        // Fractional rounding upward once (S=10, L=100.1 -> 10 * 1100.1 / 10000 = 1.1001 -> 2).
-        h.assertTrue(RoyalPrices.expedition(defaults, 10, 100.1) == 2,
+        // Fractional rounding upward once (S=10, L=100.1 -> 10 * 1100.1 / 4000 = 2.75025 -> 3).
+        h.assertTrue(RoyalPrices.expedition(defaults, 10, 100.1) == 3,
                 "Fractional expedition cost rounds upward once");
         h.assertTrue(RoyalPrices.expedition(defaults, 1, 0.0) == 1,
                 "Minimal positive strength yields at least 1 denier");

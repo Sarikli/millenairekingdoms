@@ -73,6 +73,9 @@ public final class ExpeditionPricingService {
         Kingdom k = data.kingdom(kingdomId);
         if (k == null || k.fallen() || !TreasuryService.loaded(level, k))
             return -1L;
+        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
+                && com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(kingdomId) > 0L)
+            return 0L;
         try {
             new com.millenairekingdoms.economy.RoyalPaymentService(level).reconcileExpeditions(data);
             return TreasuryService.stored(level, k).value();
@@ -94,9 +97,13 @@ public final class ExpeditionPricingService {
             return new NpcSelection(null, "UNKNOWN_DEFENSE", "Target defending strength is unknown.");
         List<NpcCandidate> militaryReady = new ArrayList<>();
         var settings = RoyalEconomyConfig.current();
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        var feudalData = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        long today = Math.max(0L, data.day());
         for (UUID memberId : data.members(kingdomId)) {
             Village v = PoliticsService.village(level, memberId);
             if (v == null || v.getId().equals(target.getId()) || data.sourceBusy(memberId)
+                    || (feudalData != null && feudalData.isVillageRaidOnCooldown(memberId, today))
                     || Military.problem(data, v, target) != null
                     || target.getId().equals(v.getParentVillageId()) || v.getId().equals(target.getParentVillageId()))
                 continue;
