@@ -166,6 +166,45 @@ public final class KingdomCommands {
                                                 StringArgumentType.getString(c, "target"))))))
                                 .then(Commands.literal("independence")
                                         .executes(c -> run(c, KingdomCommands::feudalIndependence)))))
+                .then(Commands.literal("annex")
+                        .then(Commands.literal("request").then(PoliticalArguments.villageArgument("village")
+                                .executes(c -> run(c, p -> {
+                                    var writ = com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(
+                                            p, PoliticalArguments.village(c, "village"));
+                                    reply(p, Component.translatableWithFallback(
+                                            "millenairekingdoms.annex.msg.issued",
+                                            "Annexation writ issued for %s (expires day %s). Deliver it within 64 blocks.",
+                                            villageName(p, writ.targetVillageId()), writ.expiresDay()));
+                                }))))
+                        .then(Commands.literal("deliver").executes(c -> run(c, p -> {
+                            var res = com.millenairekingdoms.politics.AnnexationService.deliverAnnexationWrit(p);
+                            reply(p, com.millenairekingdoms.politics.AnnexationService.describeOutcome(res));
+                        })))
+                        .then(Commands.literal("cancel").executes(c -> run(c, p -> {
+                            var writ = com.millenairekingdoms.politics.AnnexationService.cancelAnnexationWrit(p);
+                            reply(p, Component.translatableWithFallback(
+                                    "millenairekingdoms.annex.msg.cancelled",
+                                    "Annexation writ for %s was cancelled.",
+                                    villageName(p, writ.targetVillageId())));
+                        })))
+                        .then(Commands.literal("status").executes(c -> run(c, p -> {
+                            var data = KingdomSavedData.get(p.serverLevel());
+                            var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(p.serverLevel());
+                            long day = Math.max(0L, data.day());
+                            feudal.purgeExpiredWrits(day);
+                            var writ = feudal.activeWritForPlayer(p.getUUID(), day);
+                            if (writ == null) {
+                                reply(p, Component.translatableWithFallback(
+                                        "millenairekingdoms.annex.msg.status_none",
+                                        "You do not carry an active annexation writ."));
+                            } else {
+                                reply(p, Component.translatableWithFallback(
+                                        "millenairekingdoms.annex.msg.status_active",
+                                        "Annexation writ: %s -> %s (expires day %s).",
+                                        name(p, writ.kingdomId()), villageName(p, writ.targetVillageId()),
+                                        writ.expiresDay()));
+                            }
+                        }))))
                 .then(Commands.literal("gui").executes(c -> run(c, KingdomScreens::open)))
                 .executes(c -> run(c, KingdomScreens::open)));
     }

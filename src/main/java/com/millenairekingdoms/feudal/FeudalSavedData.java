@@ -215,7 +215,30 @@ public final class FeudalSavedData extends SavedData {
     private final Map<UUID, ReparationObligation> reparations = new LinkedHashMap<>();
     private final Map<UUID, Long> treasuryDebt = new LinkedHashMap<>();
     private final Map<UUID, Long> emergencyTaxLastDay = new LinkedHashMap<>();
+    public record PendingPoolReservation(UUID orderId, UUID kingdomId, long amountDeniers) {
+        public PendingPoolReservation {
+            Objects.requireNonNull(orderId, "orderId");
+            Objects.requireNonNull(kingdomId, "kingdomId");
+            if (amountDeniers <= 0L)
+                throw new IllegalArgumentException("amountDeniers must be positive");
+        }
+    }
+
+    public record AnnexationWrit(UUID id, UUID playerId, UUID kingdomId, UUID targetVillageId,
+            long createdDay, long expiresDay) {
+        public AnnexationWrit {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(playerId, "playerId");
+            Objects.requireNonNull(kingdomId, "kingdomId");
+            Objects.requireNonNull(targetVillageId, "targetVillageId");
+            createdDay = Math.max(0L, createdDay);
+            expiresDay = Math.max(createdDay, expiresDay);
+        }
+    }
+
     private final Map<UUID, Long> villageRaidCooldownUntilDay = new LinkedHashMap<>();
+    private final Map<UUID, PendingPoolReservation> pendingExpeditionPayments = new LinkedHashMap<>();
+    private final Map<UUID, AnnexationWrit> annexationWrits = new LinkedHashMap<>();
 
     public FeudalSavedData() {}
 
@@ -375,6 +398,85 @@ public final class FeudalSavedData extends SavedData {
             if (prev == null || prev != untilDay)
                 setDirty();
         }
+    }
+
+    public PendingPoolReservation pendingExpeditionPayment(UUID orderId) {
+        return orderId == null ? null : pendingExpeditionPayments.get(orderId);
+    }
+
+    public List<PendingPoolReservation> allPendingExpeditionPayments() {
+        return List.copyOf(pendingExpeditionPayments.values());
+    }
+
+    public void putPendingExpeditionPayment(UUID orderId, UUID kingdomId, long amountDeniers) {
+        if (orderId == null || kingdomId == null || amountDeniers <= 0L)
+            throw new IllegalArgumentException("Pending expedition payment requires valid IDs and positive amount.");
+        pendingExpeditionPayments.put(orderId, new PendingPoolReservation(orderId, kingdomId, amountDeniers));
+        setDirty();
+    }
+
+    public PendingPoolReservation removePendingExpeditionPayment(UUID orderId) {
+        if (orderId == null)
+            return null;
+        PendingPoolReservation removed = pendingExpeditionPayments.remove(orderId);
+        if (removed != null)
+            setDirty();
+        return removed;
+    }
+
+    public AnnexationWrit activeWritForPlayer(UUID playerId, long currentDay) {
+        if (playerId == null)
+            return null;
+        for (AnnexationWrit w : annexationWrits.values()) {
+            if (playerId.equals(w.playerId()) && currentDay <= w.expiresDay())
+                return w;
+        }
+        return null;
+    }
+
+    public AnnexationWrit activeWritForTarget(UUID kingdomId, UUID targetVillageId, long currentDay) {
+        if (kingdomId == null || targetVillageId == null)
+            return null;
+        for (AnnexationWrit w : annexationWrits.values()) {
+            if (kingdomId.equals(w.kingdomId()) && targetVillageId.equals(w.targetVillageId())
+                    && currentDay <= w.expiresDay())
+                return w;
+        }
+        return null;
+    }
+
+    public List<AnnexationWrit> allAnnexationWrits() {
+        return List.copyOf(annexationWrits.values());
+    }
+
+    public void putAnnexationWrit(AnnexationWrit writ) {
+        if (writ == null)
+            throw new IllegalArgumentException("Annexation writ must not be null.");
+        annexationWrits.put(writ.id(), writ);
+        setDirty();
+    }
+
+    public boolean removeAnnexationWrit(UUID writId) {
+        if (writId == null)
+            return false;
+        boolean removed = annexationWrits.remove(writId) != null;
+        if (removed)
+            setDirty();
+        return removed;
+    }
+
+    public int purgeExpiredWrits(long currentDay) {
+        int removed = 0;
+        var it = annexationWrits.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getValue().expiresDay() < currentDay) {
+                it.remove();
+                removed++;
+            }
+        }
+        if (removed > 0)
+            setDirty();
+        return removed;
     }
 
     public TributeShipment tributeShipment(UUID id) {
@@ -924,6 +1026,31 @@ public final class FeudalSavedData extends SavedData {
             cdList.add(ct);
         }
         tag.put("raidCooldowns", cdList);
+
+        ListTag pendingExpList = new ListTag();
+        for (PendingPoolReservation res : pendingExpeditionPayments.values()) {
+            if (res.amountDeniers() <= 0L)
+                continue;
+            CompoundTag rt = new CompoundTag();
+            rt.putUUID("orderId", res.orderId());
+            rt.putUUID("kingdomId", res.kingdomId());
+            rt.putLong("amountDeniers", res.amountDeniers());
+            pendingExpList.add(rt);
+        }
+        tag.put("pendingExpeditionPayments", pendingExpList);
+
+        ListTag writList = new ListTag();
+        for (AnnexationWrit w : annexationWrits.values()) {
+            CompoundTag wt = new CompoundTag();
+            wt.putUUID("id", w.id());
+            wt.putUUID("playerId", w.playerId());
+            wt.putUUID("kingdomId", w.kingdomId());
+            wt.putUUID("targetVillageId", w.targetVillageId());
+            wt.putLong("createdDay", w.createdDay());
+            wt.putLong("expiresDay", w.expiresDay());
+            writList.add(wt);
+        }
+        tag.put("annexationWrits", writList);
         return tag;
     }
 
@@ -1147,6 +1274,37 @@ public final class FeudalSavedData extends SavedData {
             long until = ct.getLong("untilDay");
             if (until >= 0L)
                 data.villageRaidCooldownUntilDay.put(ct.getUUID("villageId"), until);
+        }
+
+        ListTag pendingExpList = tag.getList("pendingExpeditionPayments", Tag.TAG_COMPOUND);
+        for (int i = 0; i < pendingExpList.size(); i++) {
+            CompoundTag rt = pendingExpList.getCompound(i);
+            if (!rt.hasUUID("orderId") || !rt.hasUUID("kingdomId") || !rt.contains("amountDeniers", Tag.TAG_LONG))
+                continue;
+            long amount = rt.getLong("amountDeniers");
+            if (amount > 0L) {
+                UUID orderId = rt.getUUID("orderId");
+                data.pendingExpeditionPayments.put(
+                        orderId, new PendingPoolReservation(orderId, rt.getUUID("kingdomId"), amount));
+            }
+        }
+
+        ListTag writList = tag.getList("annexationWrits", Tag.TAG_COMPOUND);
+        for (int i = 0; i < writList.size(); i++) {
+            CompoundTag wt = writList.getCompound(i);
+            if (!wt.hasUUID("id") || !wt.hasUUID("playerId") || !wt.hasUUID("kingdomId")
+                    || !wt.hasUUID("targetVillageId"))
+                continue;
+            long created = wt.contains("createdDay", Tag.TAG_LONG) ? wt.getLong("createdDay") : 0L;
+            long expires = wt.contains("expiresDay", Tag.TAG_LONG) ? wt.getLong("expiresDay") : created;
+            AnnexationWrit writ = new AnnexationWrit(
+                    wt.getUUID("id"),
+                    wt.getUUID("playerId"),
+                    wt.getUUID("kingdomId"),
+                    wt.getUUID("targetVillageId"),
+                    created,
+                    expires);
+            data.annexationWrits.put(writ.id(), writ);
         }
         return data;
     }

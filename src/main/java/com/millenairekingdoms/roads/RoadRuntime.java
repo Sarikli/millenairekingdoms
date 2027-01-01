@@ -22,6 +22,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
@@ -48,10 +49,15 @@ public final class RoadRuntime {
     public static final String WORKER_ROAD_ID_TAG = "mk_road_id";
     public static final String WORKER_RETURNING_TAG = "mk_road_returning";
     public static final String WORKER_RETURN_STEP_TAG = "mk_road_return_step";
+    private static final String WORKER_STUCK_TAG = "mk_road_stuck";
+    private static final String WORKER_LAST_X_TAG = "mk_road_last_x";
+    private static final String WORKER_LAST_Z_TAG = "mk_road_last_z";
     public static final double FRONTIER_ADVANCE_DISTANCE = 3.5;
     private static final int WORKER_SYNC_INTERVAL = 20;
     private static final int RETURN_LOOKAHEAD_STEPS = 12;
-    private static final double RETURN_WALK_SPEED = 0.8;
+    /** MillVillager base speed is 0.55 (~2x vanilla), so these multipliers give a natural walking tempo. */
+    private static final double WORKER_WALK_SPEED = 0.48;
+    private static final double RETURN_WALK_SPEED = 0.46;
 
     private static final Map<ResourceKey<Level>, Set<Long>> PENDING_CHUNKS = new ConcurrentHashMap<>();
     private static final Map<ResourceKey<Level>, Map<UUID, UUID>> ACTIVE_WORKERS = new ConcurrentHashMap<>();
@@ -329,6 +335,7 @@ public final class RoadRuntime {
                 spawned.setNoAi(false);
                 spawned.goalSelector.removeAllGoals(g -> true);
                 spawned.targetSelector.removeAllGoals(g -> true);
+                spawned.goalSelector.addGoal(0, new FloatGoal(spawned));
                 spawned.setInvulnerable(true);
                 spawned.setSilent(true);
                 spawned.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_PICKAXE));
@@ -337,15 +344,19 @@ public final class RoadRuntime {
                 spawned.getPersistentData().putBoolean(WORKER_TAG, true);
                 spawned.getPersistentData().putBoolean(WORKER_RETURNING_TAG, false);
                 spawned.getPersistentData().putUUID(WORKER_ROAD_ID_TAG, seg.id());
+                spawned.getPersistentData().putInt(WORKER_STUCK_TAG, 0);
 
                 Sample sample = RoadPlanner.sampleAt(seg.steps(), anchorIdx);
                 float yaw = (float) (Math.toDegrees(Math.atan2(sample.dirZ(), sample.dirX())) - 90.0);
                 spawned.moveTo(anchorWp.x() + 0.5, anchorWalkY, anchorWp.z() + 0.5, yaw, 0.0f);
+                spawned.getPersistentData().putDouble(WORKER_LAST_X_TAG, spawned.getX());
+                spawned.getPersistentData().putDouble(WORKER_LAST_Z_TAG, spawned.getZ());
                 workers.put(seg.id(), spawned.getUUID());
                 if (!level.addFreshEntity(spawned)) {
                     workers.remove(seg.id());
                 } else {
-                    spawned.getNavigation().moveTo(frontierWp.x() + 0.5, frontierWalkY, frontierWp.z() + 0.5, 1.0);
+                    spawned.getNavigation().moveTo(
+                            frontierWp.x() + 0.5, frontierWalkY, frontierWp.z() + 0.5, WORKER_WALK_SPEED);
                     spawned.swing(InteractionHand.MAIN_HAND, true);
                 }
             } else {
@@ -365,6 +376,9 @@ public final class RoadRuntime {
                 } else if (distToFrontier <= FRONTIER_ADVANCE_DISTANCE) {
                     // Within 3.5 blocks of steps[constructedStepIndex]: advance +1 step and realize immediately!
                     worker.swing(InteractionHand.MAIN_HAND, true);
+                    worker.getPersistentData().putInt(WORKER_STUCK_TAG, 0);
+                    worker.getPersistentData().putDouble(WORKER_LAST_X_TAG, worker.getX());
+                    worker.getPersistentData().putDouble(WORKER_LAST_Z_TAG, worker.getZ());
                     seg.setWorkerCredit(seg.workerCredit() - 1);
                     if (frontierIdx < seg.steps().size() - 1) {
                         int nextIdx = frontierIdx + 1;
@@ -373,18 +387,12 @@ public final class RoadRuntime {
                         roadData.setDirty();
                         RoadPlacer.realizeAvailableSteps(level, seg);
 
-                        int nextAnchorIdx = highestRealizedStepBehind(seg);
-                        Waypoint nextAnchorWp = seg.steps().get(nextAnchorIdx);
-                        int nextAnchorY = RoadPlacer.findWalkableY(level, nextAnchorWp.x(), nextAnchorWp.z(), style);
-                        Sample sample = RoadPlanner.sampleAt(seg.steps(), nextAnchorIdx);
-                        float yaw = (float) (Math.toDegrees(Math.atan2(sample.dirZ(), sample.dirX())) - 90.0);
-
-                        // Walk onto the newly realized step behind nextIdx and navigate toward steps[nextIdx].
-                        stepWorkerSmoothlyToward(worker, nextAnchorWp.x() + 0.5, nextAnchorY, nextAnchorWp.z() + 0.5, yaw);
                         Waypoint nextFrontierWp = seg.steps().get(nextIdx);
                         int nextFrontierY = RoadPlacer.findWalkableY(level, nextFrontierWp.x(), nextFrontierWp.z(), style);
+                        worker.getLookControl().setLookAt(
+                                nextFrontierWp.x() + 0.5, nextFrontierY + 0.5, nextFrontierWp.z() + 0.5);
                         worker.getNavigation().moveTo(
-                                nextFrontierWp.x() + 0.5, nextFrontierY, nextFrontierWp.z() + 0.5, 1.0);
+                                nextFrontierWp.x() + 0.5, nextFrontierY, nextFrontierWp.z() + 0.5, WORKER_WALK_SPEED);
                     } else {
                         // Reached final step -> complete road and transition to RETURNING!
                         seg.setConstructedStepIndex(seg.steps().size() - 1);
@@ -397,12 +405,30 @@ public final class RoadRuntime {
                     }
                 } else {
                     // Worker is > 3.5 blocks behind frontier: do NOT increment constructedStepIndex!
-                    // Walk along realized steps toward steps[constructedStepIndex] using PathNavigation.
-                    Sample sample = RoadPlanner.sampleAt(seg.steps(), anchorIdx);
-                    float yaw = (float) (Math.toDegrees(Math.atan2(sample.dirZ(), sample.dirX())) - 90.0);
-                    stepWorkerSmoothlyToward(worker, anchorWp.x() + 0.5, anchorWalkY, anchorWp.z() + 0.5, yaw);
-                    worker.getNavigation().moveTo(frontierWp.x() + 0.5, frontierWalkY, frontierWp.z() + 0.5, 1.0);
-                    worker.swing(InteractionHand.MAIN_HAND, true);
+                    // Walk smoothly using PathNavigation; only fall back to setPos when genuinely stuck.
+                    var nbt = worker.getPersistentData();
+                    double prevX = nbt.contains(WORKER_LAST_X_TAG) ? nbt.getDouble(WORKER_LAST_X_TAG) : worker.getX();
+                    double prevZ = nbt.contains(WORKER_LAST_Z_TAG) ? nbt.getDouble(WORKER_LAST_Z_TAG) : worker.getZ();
+                    int stuckCount = Math.hypot(worker.getX() - prevX, worker.getZ() - prevZ) < 0.25
+                            ? nbt.getInt(WORKER_STUCK_TAG) + 1
+                            : 0;
+                    nbt.putInt(WORKER_STUCK_TAG, stuckCount);
+                    nbt.putDouble(WORKER_LAST_X_TAG, worker.getX());
+                    nbt.putDouble(WORKER_LAST_Z_TAG, worker.getZ());
+
+                    boolean pathed = true;
+                    if (worker.getNavigation().isDone()) {
+                        pathed = worker.getNavigation().moveTo(
+                                frontierWp.x() + 0.5, frontierWalkY, frontierWp.z() + 0.5, WORKER_WALK_SPEED);
+                    }
+                    if (stuckCount >= 5 || !pathed) {
+                        Sample sample = RoadPlanner.sampleAt(seg.steps(), anchorIdx);
+                        float yaw = (float) (Math.toDegrees(Math.atan2(sample.dirZ(), sample.dirX())) - 90.0);
+                        stepWorkerSmoothlyToward(worker, anchorWp.x() + 0.5, anchorWalkY, anchorWp.z() + 0.5, yaw);
+                        nbt.putInt(WORKER_STUCK_TAG, 0);
+                        nbt.putDouble(WORKER_LAST_X_TAG, worker.getX());
+                        nbt.putDouble(WORKER_LAST_Z_TAG, worker.getZ());
+                    }
                 }
             }
         }

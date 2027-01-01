@@ -17,7 +17,7 @@ public record ChronicleRequestPayload(UUID session, long serial, String mode, Op
     public static final Type<ChronicleRequestPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(MillenaireKingdoms.MOD_ID, "chronicle_request"));
     public ChronicleRequestPayload {
-        if (session == null || serial < 0 || !Set.of("CHRONICLE", "REALMS", "ATLAS", "INFO").contains(mode)
+        if (session == null || serial < 0 || !Set.of("CHRONICLE", "REALMS", "ATLAS", "INFO", "TERRAIN").contains(mode)
                 || kingdom == null || cursor == null || event == null || village == null || kind == null
                 || kind.length() > 32 || fromDay < 0 || toDay < fromDay || search == null || search.length() > 64
                 || search.codePoints().anyMatch(Character::isISOControl))

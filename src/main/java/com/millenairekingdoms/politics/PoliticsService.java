@@ -373,7 +373,9 @@ public final class PoliticsService {
         // An NPC village's own application (stage 6.2) needs it to stay unowned and on good terms with the capital.
         boolean valid = village != null
                 && (request.fromNpcVillage() ? village.getOwnerUUID() == null
-                                        && capital(level, kingdom).getRelation(village.getId()) >= JOIN_RELATION
+                                        && capital(level, kingdom).getRelation(village.getId())
+                                                >= com.millenairekingdoms.autonomy.AutonomyService.requiredJoinRelation(
+                                                        level, data, kingdom, village)
                                              : village.isControlledBy(request.player()));
         if (!valid) {
             data.cancelJoin(villageId);

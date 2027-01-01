@@ -33,6 +33,9 @@ public final class KingdomActions {
         ABDICATE,
         DECLARE_WAR,
         REQUEST_WAR,
+        REQUEST_ANNEX_WRIT,
+        DELIVER_ANNEX_WRIT,
+        CANCEL_ANNEX_WRIT,
         PEACE,
         JOIN,
         ACCEPT,
@@ -151,6 +154,31 @@ public final class KingdomActions {
                 var war = PoliticsService.requestWar(player, need(first));
                 yield ok("war_granted", "The leader agreed: %s declared war on %s.",
                         data.kingdom(war.attackerKingdom()).name(), data.kingdom(war.defenderKingdom()).name());
+            }
+            case REQUEST_ANNEX_WRIT -> {
+                var writ = com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(
+                        player, nonNull(first));
+                var tv = PoliticsService.village(player.serverLevel(), writ.targetVillageId());
+                String tName = tv == null ? writ.targetVillageId().toString() : PoliticsService.name(tv);
+                yield Component.translatableWithFallback(
+                        "millenairekingdoms.annex.msg.issued",
+                        "Annexation writ issued for %s (expires day %s). Deliver it within 64 blocks.",
+                        tName, writ.expiresDay()).withStyle(ChatFormatting.GREEN);
+            }
+            case DELIVER_ANNEX_WRIT -> {
+                var res = com.millenairekingdoms.politics.AnnexationService.deliverAnnexationWrit(player);
+                yield com.millenairekingdoms.politics.AnnexationService.describeOutcome(res)
+                        .copy().withStyle(res.outcome()
+                                == com.millenairekingdoms.politics.AnnexationService.Outcome.SHELTERED
+                                ? ChatFormatting.GOLD : ChatFormatting.GREEN);
+            }
+            case CANCEL_ANNEX_WRIT -> {
+                var writ = com.millenairekingdoms.politics.AnnexationService.cancelAnnexationWrit(player);
+                var tv = PoliticsService.village(player.serverLevel(), writ.targetVillageId());
+                String tName = tv == null ? writ.targetVillageId().toString() : PoliticsService.name(tv);
+                yield Component.translatableWithFallback(
+                        "millenairekingdoms.annex.msg.cancelled",
+                        "Annexation writ for %s was cancelled.", tName).withStyle(ChatFormatting.YELLOW);
             }
             case PEACE ->
                 PoliticsService.peace(player, first == null ? null : first.toString()) == PoliticsService.PeaceResult.MADE

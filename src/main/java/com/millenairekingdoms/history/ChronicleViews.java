@@ -54,7 +54,7 @@ public final class ChronicleViews {
         var level = player.serverLevel();
         var data = KingdomSavedData.get(level);
         var store = HistoryHooks.store(level);
-        if (request.mode().equals("ATLAS") || request.mode().equals("INFO"))
+        if (request.mode().equals("ATLAS") || request.mode().equals("INFO") || request.mode().equals("TERRAIN"))
             return com.millenairekingdoms.atlas.AtlasViews.build(player, request);
         if (request.mode().equals("REALMS")) {
             var names = new HashMap<UUID, HistoryEvent.Realm>();

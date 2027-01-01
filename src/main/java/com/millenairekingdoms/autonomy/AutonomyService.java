@@ -39,6 +39,24 @@ public final class AutonomyService {
     public static final int PEACE_AFTER_DAYS = 6, IDLE_DAYS = 3, LONG_WAR_DAYS = 18;
     /** Base chance per evaluation that an independent village with good relations joins (or applies to) a kingdom. */
     public static final double JOIN_CHANCE = 0.10;
+    /** Military kingdoms declare inter-kingdom war at a less hostile relation threshold (+20, e.g. -50 instead of -70). */
+    public static final int MILITARY_WAR_THRESHOLD_BONUS = 20;
+    /** Extra border reach around any member village for opportunistic conquest of independent villages. */
+    public static final int INDEPENDENT_BORDER_REACH = 900;
+    public static final int MILITARY_INDEPENDENT_THRESHOLD = 15;
+    public static final int GENERAL_INDEPENDENT_THRESHOLD = 0;
+    public static final int GENERAL_FOREIGN_INDEPENDENT_THRESHOLD = 10;
+    public static final int PEACEFUL_INDEPENDENT_THRESHOLD = -20;
+    public static final long INDEPENDENT_MIN_NET_DAILY = 2L;
+    /** Culture-aware peaceful join thresholds (normal and under nearby military threat). */
+    public static final int SAME_CULTURE_JOIN_RELATION = 40;
+    public static final int FOREIGN_CULTURE_JOIN_RELATION = 60;
+    public static final int FEAR_SHELTER_SAME_CULTURE_JOIN_RELATION = 15;
+    public static final int FEAR_SHELTER_FOREIGN_CULTURE_JOIN_RELATION = 30;
+    public static final double SAME_CULTURE_JOIN_CHANCE_MULT = 1.5;
+    public static final double FOREIGN_CULTURE_JOIN_CHANCE_MULT = 0.6;
+    /** Lowered peaceful join relation fallback when an independent village is threatened by a nearby ready kingdom. */
+    public static final int FEAR_SHELTER_JOIN_RELATION = 20;
     private static final String TAG = "[Kingdoms] ";
 
     public record Report(int joined, int applied, int wars, int peaces, int peaceOffers, int orders) {
@@ -182,6 +200,16 @@ public final class AutonomyService {
 
     // ---- Package B: war decisions ----
 
+    /** Relation threshold at or below which an NPC kingdom may declare war on another kingdom. */
+    public static int warThresholdFor(ServerLevel level, Kingdom k, Settings s) {
+        if (k == null || level == null)
+            return s.warThreshold();
+        var ethos = com.millenairekingdoms.personality.KingdomPersonality.forCapital(level, k).category();
+        if (ethos == com.millenairekingdoms.personality.KingdomPersonality.Category.MILITARY)
+            return Math.min(0, s.warThreshold() + MILITARY_WAR_THRESHOLD_BONUS);
+        return s.warThreshold();
+    }
+
     /** The kingdom an NPC kingdom would declare war on now (most hostile first, then nearest), or null. */
     public static Kingdom warTarget(ServerLevel level, KingdomSavedData data, Kingdom k, long day, Settings s) {
         if (!data.npcGoverned(k.id()) || !k.active() || Military.readySourceCount(level, data, k.id()) == 0
@@ -195,7 +223,10 @@ public final class AutonomyService {
         boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
         var feudal = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
         var feudalCfg = feudalOn ? com.millenairekingdoms.feudal.FeudalConfig.current() : null;
+        if (feudal != null && feudal.treasuryDebt(k.id()) > 0L)
+            return null;
         var myVassal = feudal == null ? null : com.millenairekingdoms.feudal.VassalService.activeContract(data, feudal, k.id());
+        int warThreshold = warThresholdFor(level, k, s);
         Kingdom best = null;
         int bestRelation = 0;
         double bestDistance = 0;
@@ -221,7 +252,7 @@ public final class AutonomyService {
             if (other == null)
                 continue;
             int relation = capital.getRelation(other.getId());
-            if (relation > s.warThreshold()
+            if (relation > warThreshold
                     || !neighbours(level, data, k, t)
                     || !targetable(level, data, k, t))
                 continue;
@@ -332,9 +363,51 @@ public final class AutonomyService {
     }
 
     /**
-     * The kingdom an independent village would join now (best relation at least 50 with its capital, then nearest), or
-     * null. Player villages (any Millénaire owner), hamlets and villages in a raid, order or application never join on
-     * their own.
+     * Whether another active, ready kingdom could opportunistically target this independent village, lowering the
+     * relation needed for peaceful shelter with {@code candidateKingdomId}.
+     */
+    public static boolean isThreatenedIndependent(
+            ServerLevel level, KingdomSavedData data, UUID candidateKingdomId, Village v, Settings s) {
+        if (level == null || data == null || v == null)
+            return false;
+        for (Kingdom other : data.kingdoms()) {
+            if (other.id().equals(candidateKingdomId) || other.fallen() || !other.active())
+                continue;
+            if (!Military.anyReady(level, data, other.id()))
+                continue;
+            Village otherCap = PoliticsService.village(level, other.capital());
+            if (otherCap == null || otherCap.getRelations().get(v.getId()) == null)
+                continue;
+            if (isEligibleIndependentTarget(level, data, other, v, s))
+                return true;
+        }
+        return false;
+    }
+
+    private static boolean sameCulture(Village capital, Village other) {
+        return capital != null && other != null && capital.getCultureId() != null
+                && capital.getCultureId().equals(other.getCultureId());
+    }
+
+    /**
+     * Relation needed for an independent village to join or apply to {@code k}:
+     * same culture 40 (15 under threat), foreign culture 60 (30 under threat).
+     */
+    public static int requiredJoinRelation(ServerLevel level, KingdomSavedData data, Kingdom k, Village v) {
+        if (k == null || v == null)
+            return PoliticsService.JOIN_RELATION;
+        Village capital = PoliticsService.village(level, k.capital());
+        boolean same = sameCulture(capital, v);
+        boolean threatened = isThreatenedIndependent(level, data, k.id(), v, AutonomyConfig.current());
+        if (threatened)
+            return same ? FEAR_SHELTER_SAME_CULTURE_JOIN_RELATION : FEAR_SHELTER_FOREIGN_CULTURE_JOIN_RELATION;
+        return same ? SAME_CULTURE_JOIN_RELATION : FOREIGN_CULTURE_JOIN_RELATION;
+    }
+
+    /**
+     * The kingdom an independent village would join now (best relation meeting the required threshold with its capital,
+     * same culture 40 / foreign 60, or 15 / 30 under nearby military threat, then nearest), or null. Player villages
+     * (any Millénaire owner), hamlets and villages in a raid, order or application never join on their own.
      */
     public static Kingdom joinTarget(ServerLevel level, KingdomSavedData data, Village v) {
         UUID id = v.getId().uuid();
@@ -356,7 +429,8 @@ public final class AutonomyService {
                 continue;
             Integer relation = capital.getRelations().get(v.getId());
             double distance = capital.getCenter().distSqr(v.getCenter());
-            if (relation == null || relation < PoliticsService.JOIN_RELATION || distance > radius * radius)
+            int required = requiredJoinRelation(level, data, k, v);
+            if (relation == null || relation < required || distance > radius * radius)
                 continue;
             if (best == null || relation > bestRelation || relation == bestRelation && distance < bestDistance) {
                 best = k;
@@ -366,11 +440,13 @@ public final class AutonomyService {
         }
         return best;
     }
-    /** Measured, never certain: closer villages and smaller kingdoms are likelier. */
+    /** Measured, never certain: closer villages, smaller kingdoms, and matching cultures are likelier. */
     public static double joinChance(ServerLevel level, KingdomSavedData data, Kingdom k, Village v) {
         Village capital = PoliticsService.village(level, k.capital());
         double proximity = 1 - Math.min(1, Math.sqrt(capital.getCenter().distSqr(v.getCenter())) / joinRadius());
-        return JOIN_CHANCE * (0.25 + 0.75 * proximity) / (1 + data.members(k.id()).size() / 5.0);
+        double base = JOIN_CHANCE * (0.25 + 0.75 * proximity) / (1 + data.members(k.id()).size() / 5.0);
+        double cultureMult = sameCulture(capital, v) ? SAME_CULTURE_JOIN_CHANCE_MULT : FOREIGN_CULTURE_JOIN_CHANCE_MULT;
+        return Math.min(0.95, base * cultureMult);
     }
 
     private static int[] joins(ServerLevel level, KingdomSavedData data, RandomSource random) {
@@ -495,25 +571,64 @@ public final class AutonomyService {
             return List.of(capital);
         return data.members(war.defenderKingdom()).stream().filter(v -> !v.equals(capital)).sorted().toList();
     }
-    /**
-     * Independent villages hostile to the kingdom's capital (relation at or below the war threshold) within
-     * Millénaire's relation radius; player villages are never attacked by NPC decision.
-     */
-    public static List<UUID> hostileIndependents(ServerLevel level, KingdomSavedData data, Kingdom k, Settings s) {
+    /** Personality-based relation threshold for opportunistic peacetime conquest of an independent village. */
+    public static int independentConquestThreshold(
+            ServerLevel level, Kingdom k, Village capital, Village target, Settings s) {
+        var ethos = com.millenairekingdoms.personality.KingdomPersonality.forCapital(level, k).category();
+        boolean sameCulture = capital != null && capital.getCultureId() != null && target != null
+                && capital.getCultureId().equals(target.getCultureId());
+        int personalityThreshold = switch (ethos) {
+            case MILITARY -> MILITARY_INDEPENDENT_THRESHOLD;
+            case GENERAL -> sameCulture ? GENERAL_INDEPENDENT_THRESHOLD : GENERAL_FOREIGN_INDEPENDENT_THRESHOLD;
+            case AGRICULTURAL, ARTISAN, RELIGIOUS -> PEACEFUL_INDEPENDENT_THRESHOLD;
+        };
+        return Math.max(personalityThreshold, s.warThreshold());
+    }
+
+    /** True if {@code target} lies within relation radius of the capital or within 900 blocks of any member. */
+    public static boolean withinIndependentReach(
+            ServerLevel level, KingdomSavedData data, Kingdom k, Village capital, Village target) {
+        long radius = joinRadius();
+        if (capital.getCenter().distSqr(target.getCenter()) <= radius * radius)
+            return true;
+        long borderSq = (long) INDEPENDENT_BORDER_REACH * INDEPENDENT_BORDER_REACH;
+        for (UUID memberId : data.members(k.id())) {
+            Village mv = PoliticsService.village(level, memberId);
+            if (mv != null && mv.getCenter().distSqr(target.getCenter()) <= borderSq)
+                return true;
+        }
+        return false;
+    }
+
+    /** Whether {@code v} is a legally targetable independent village for peacetime expansion by {@code k}. */
+    public static boolean isEligibleIndependentTarget(
+            ServerLevel level, KingdomSavedData data, Kingdom k, Village v, Settings s) {
+        if (k == null || k.fallen() || !k.active() || v == null)
+            return false;
         Village capital = PoliticsService.village(level, k.capital());
         if (capital == null)
-            return List.of();
-        long radius = joinRadius();
+            return false;
+        UUID id = v.getId().uuid();
+        var type = ModCultures.getVillageType(v.getVillageTypeId());
+        if (type == null || type.loneBuilding() || type.playerControlled() || v.getTownhall() == null
+                || v.getOwnerUUID() != null || data.owner(id) != null)
+            return false;
+        if (!withinIndependentReach(level, data, k, capital, v))
+            return false;
+        Integer rawRel = capital.getRelations().get(v.getId());
+        int effectiveRel = rawRel == null ? 0 : rawRel;
+        return effectiveRel <= independentConquestThreshold(level, k, capital, v, s);
+    }
+
+    /**
+     * Independent villages eligible for opportunistic conquest by the kingdom based on personality threshold and
+     * capital/border reach; player villages are never attacked by NPC decision.
+     */
+    public static List<UUID> hostileIndependents(ServerLevel level, KingdomSavedData data, Kingdom k, Settings s) {
         List<UUID> out = new ArrayList<>();
         for (Village v : VillageSavedData.get(level).getVillageManager().getAllVillages()) {
-            UUID id = v.getId().uuid();
-            var type = ModCultures.getVillageType(v.getVillageTypeId());
-            Integer relation = capital.getRelations().get(v.getId());
-            if (type == null || type.loneBuilding() || type.playerControlled() || v.getTownhall() == null
-                    || v.getOwnerUUID() != null || data.owner(id) != null || relation == null
-                    || relation > s.warThreshold() || capital.getCenter().distSqr(v.getCenter()) > radius * radius)
-                continue;
-            out.add(id);
+            if (isEligibleIndependentTarget(level, data, k, v, s))
+                out.add(v.getId().uuid());
         }
         out.sort(Comparator.naturalOrder());
         return out;
@@ -533,7 +648,7 @@ public final class AutonomyService {
     }
     /**
      * One NPC kingdom's conquest decision: up to one waiting order per ready source village, for an enemy village in
-     * an offensive war or, at peace, a hostile independent village; the order starts later, only as a real Millénaire
+     * an offensive war or, at peace, an eligible independent village; the order starts later, only as a real Millénaire
      * raid. Returns the order or null.
      */
     public static KingdomSavedData.RaidOrder decideCampaign(
@@ -546,6 +661,13 @@ public final class AutonomyService {
         boolean attacking = !offensiveWars.isEmpty();
         if (!attacking && data.hasActiveWar(k.id()))
             return null; // A defender does not counter-conquer (stage-4 directional wars).
+        if (!attacking && com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
+            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            if (feudalData.treasuryDebt(k.id()) > 0L)
+                return null;
+            if (EconomyService.dailyBudget(level, data, feudalData, k.id()).netDaily() < INDEPENDENT_MIN_NET_DAILY)
+                return null;
+        }
         double chance = campaignChance(level, k, attacking, s);
         if (random.nextDouble() >= chance)
             return null;

@@ -12,9 +12,9 @@ public final class AutonomyConfig {
          * Chance per political evaluation that an eligible NPC kingdom declares war, starts a conquest order, or
          * attacks a hostile independent village; peaceFactor scales how readily NPC kingdoms end wars.
          */
-        RARE(0.06, 0.45, 0.05, 1.4),
-        BALANCED(0.15, 0.70, 0.12, 1.0),
-        FREQUENT(0.35, 0.90, 0.25, 0.7);
+        RARE(0.06, 0.45, 0.12, 1.4),
+        BALANCED(0.15, 0.70, 0.28, 1.0),
+        FREQUENT(0.35, 0.90, 0.45, 0.7);
         public final double declare, campaign, independent, peaceFactor;
         WarFrequency(double declare, double campaign, double independent, double peaceFactor) {
             this.declare = declare;

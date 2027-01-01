@@ -45,6 +45,10 @@ public final class RoadService {
     private static final int MAX_NPC_ROUTE_PLANS_PER_LEVEL_PER_DAY = 2;
     public static final long NPC_ROUTE_FAILURE_COOLDOWN_DAYS = 30L;
     public static final long NPC_TRANSIENT_FAILURE_COOLDOWN_DAYS = 3L;
+    public static final long ARTISAN_EAGER_NET_DAILY = 4L;
+    public static final long ARTISAN_NETWORK_NET_DAILY = 8L;
+    public static final long ARTISAN_MIN_RESERVE = 16L;
+    public static final long ARTISAN_RESUME_NET_DAILY = 2L;
     private static final long MAX_INACTIVE_TICK_GAP = 100L;
 
     private record VillagePair(UUID low, UUID high) {
@@ -71,15 +75,37 @@ public final class RoadService {
         return Math.max(1, (int) Math.ceil((double) Math.max(1, totalBlocks) / Math.max(1, cfg.blocksPerMaterial())));
     }
 
-    /** Daily upkeep in deniers for one completed road segment longer than {@code upkeepFreeLengthBlocks}. */
-    public static long segmentDailyUpkeep(RoadSegment seg, RoadConfig.Settings cfg) {
-        if (cfg == null || !cfg.enabled() || seg == null || !seg.isCompleted())
+    public static boolean isArtisanKingdom(ServerLevel level, Kingdom k) {
+        return level != null && k != null
+                && com.millenairekingdoms.personality.KingdomPersonality.forCapital(level, k).category()
+                        == com.millenairekingdoms.personality.KingdomPersonality.Category.ARTISAN;
+    }
+
+    /** Projected daily upkeep in deniers for a road segment of {@code totalBlocks} length. */
+    public static long projectedRoadDailyUpkeep(int totalBlocks, RoadConfig.Settings cfg) {
+        if (cfg == null || !cfg.enabled())
             return 0L;
-        int excess = seg.totalBlocks() - cfg.upkeepFreeLengthBlocks();
+        int excess = totalBlocks - cfg.upkeepFreeLengthBlocks();
         if (excess <= 0)
             return 0L;
         int step = Math.max(1, cfg.upkeepBlocksPerDenier());
         return (long) (excess + step - 1) / step;
+    }
+
+    /** Treasury reserve kept by an NPC kingdom before paying road stipends (halved for thriving Artisan realms). */
+    public static long npcRoadReserve(ServerLevel level, KingdomSavedData data, Kingdom k) {
+        long dailyIncome = EconomyService.dailyIncome(level, data, k.id());
+        long base = RoyalPrices.npcReserve(dailyIncome);
+        if (isArtisanKingdom(level, k) && dailyIncome >= ARTISAN_EAGER_NET_DAILY)
+            return Math.max(ARTISAN_MIN_RESERVE, base / 2L);
+        return base;
+    }
+
+    /** Daily upkeep in deniers for one completed road segment longer than {@code upkeepFreeLengthBlocks}. */
+    public static long segmentDailyUpkeep(RoadSegment seg, RoadConfig.Settings cfg) {
+        if (cfg == null || !cfg.enabled() || seg == null || !seg.isCompleted())
+            return 0L;
+        return projectedRoadDailyUpkeep(seg.totalBlocks(), cfg);
     }
 
     /** Total daily upkeep across all active completed friendly road segments owned by {@code kingdomId}. */
@@ -217,8 +243,13 @@ public final class RoadService {
         long cachedNpcReserve = 0L;
         if (minStipend > 0 || anyStipendConfigured) {
             if (player == null) {
+                if (!TreasuryService.loaded(level, k)) {
+                    throw new KingdomException("millenairekingdoms.road.error.treasury_unloaded",
+                            "Capital treasury chest is unloaded; cannot pay road stipend (%s deniers).",
+                            Math.max(0L, minStipend));
+                }
                 cachedSpendable = ExpeditionPricingService.spendableTreasury(level, data, k.id());
-                cachedNpcReserve = RoyalPrices.npcReserve(EconomyService.dailyIncome(level, data, k.id()));
+                cachedNpcReserve = npcRoadReserve(level, data, k);
                 if (minStipend > 0 && !RoyalPrices.npcCanAfford(cachedSpendable, minStipend, cachedNpcReserve)) {
                     throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
                             "Capital treasury cannot cover the upfront road stipend (%s deniers).", minStipend);
@@ -259,6 +290,17 @@ public final class RoadService {
             throw new KingdomException("millenairekingdoms.road.error.invalid_route", "Unable to plan this road route.");
         }
 
+        if (player == null && k.id().equals(data.owner(villageAId)) && k.id().equals(data.owner(villageBId))) {
+            long projectedUpkeep = projectedRoadDailyUpkeep(plan.totalBlocks(), cfg);
+            if (projectedUpkeep > 0L) {
+                long netDaily = EconomyService.dailyBudget(level, data, k.id()).netDaily();
+                if (projectedUpkeep > netDaily) {
+                    throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
+                            "Projected road upkeep (%s/day) exceeds daily net budget.", projectedUpkeep);
+                }
+            }
+        }
+
         long stipend = upfrontStipend(plan.totalBlocks(), cfg);
         if (stipend > 0) {
             if (player == null) {
@@ -267,7 +309,7 @@ public final class RoadService {
                         : ExpeditionPricingService.spendableTreasury(level, data, k.id());
                 long reserve = cachedNpcReserve > 0
                         ? cachedNpcReserve
-                        : RoyalPrices.npcReserve(EconomyService.dailyIncome(level, data, k.id()));
+                        : npcRoadReserve(level, data, k);
                 if (!RoyalPrices.npcCanAfford(spendable, stipend, reserve)) {
                     throw new KingdomException("millenairekingdoms.road.error.insufficient_funds",
                             "Capital treasury cannot cover the upfront road stipend (%s deniers).", stipend);
@@ -366,15 +408,24 @@ public final class RoadService {
             advanceSegmentDaily(level, kingdomData, roadData, seg, cfg);
         }
 
-        // 2. NPC Kingdom Autonomy: start at most 1 road project if none is active and economic reserve allows it.
+        // 2. NPC Kingdom Autonomy: prioritize Artisan kingdoms, then higher daily income.
         int plansRemaining = MAX_NPC_ROUTE_PLANS_PER_LEVEL_PER_DAY;
+        List<Kingdom> eligibleNpc = new ArrayList<>();
         for (Kingdom k : kingdomData.kingdoms()) {
-            if (plansRemaining <= 0)
-                break;
             if (!k.active() || k.fallen() || !kingdomData.npcGoverned(k.id()))
                 continue;
             if (roadData.activeSegment(k.id()) != null)
                 continue;
+            eligibleNpc.add(k);
+        }
+        eligibleNpc.sort(Comparator
+                .comparing((Kingdom k) -> !isArtisanKingdom(level, k))
+                .thenComparing(Comparator.comparingLong(
+                        (Kingdom k) -> EconomyService.dailyIncome(level, kingdomData, k.id())).reversed())
+                .thenComparing(k -> k.id().toString()));
+        for (Kingdom k : eligibleNpc) {
+            if (plansRemaining <= 0)
+                break;
             plansRemaining -= tryStartNpcRoad(level, kingdomData, roadData, k, cfg, day);
         }
     }
@@ -537,14 +588,25 @@ public final class RoadService {
     private static int tryStartNpcRoad(ServerLevel level, KingdomSavedData kingdomData, RoadSavedData roadData,
             Kingdom k, RoadConfig.Settings cfg, long day) {
         Set<UUID> members = kingdomData.members(k.id());
-        if (members.size() < 2)
+        boolean artisan = isArtisanKingdom(level, k);
+        boolean feudalOn = com.millenairekingdoms.feudal.FeudalConfig.current().enabled();
+        var feudalData = feudalOn ? com.millenairekingdoms.feudal.FeudalSavedData.get(level) : null;
+        boolean hasFeudalPartner = false;
+        if (artisan && feudalData != null) {
+            hasFeudalPartner = !feudalData.vassalsOf(k.id()).isEmpty()
+                    || com.millenairekingdoms.feudal.VassalService.activeContract(kingdomData, feudalData, k.id()) != null;
+        }
+        if (members.size() < 2 && !hasFeudalPartner)
             return 0;
-        if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()) {
-            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
-            if (feudalData.treasuryDebt(k.id()) > 0L
-                    || EconomyService.dailyBudget(level, kingdomData, feudalData, k.id()).netDaily() < 0L) {
+        long netDaily;
+        if (feudalData != null) {
+            if (feudalData.treasuryDebt(k.id()) > 0L)
                 return 0;
-            }
+            netDaily = EconomyService.dailyBudget(level, kingdomData, feudalData, k.id()).netDaily();
+            if (netDaily < 0L)
+                return 0;
+        } else {
+            netDaily = EconomyService.dailyIncome(level, kingdomData, k.id());
         }
 
         // Check loaded capital treasury and reserve BEFORE scanning village gates or invoking A* route planning.
@@ -552,10 +614,12 @@ public final class RoadService {
         long spendable = Long.MAX_VALUE;
         long reserve = 0L;
         if (stipendEnabled) {
+            if (!TreasuryService.loaded(level, k))
+                return 0;
             spendable = ExpeditionPricingService.spendableTreasury(level, kingdomData, k.id());
             if (spendable < 0)
                 return 0;
-            reserve = RoyalPrices.npcReserve(EconomyService.dailyIncome(level, kingdomData, k.id()));
+            reserve = npcRoadReserve(level, kingdomData, k);
             long minPossible = upfrontStipend(4, cfg);
             if (minPossible > 0 && !RoyalPrices.npcCanAfford(spendable, minPossible, reserve))
                 return 0;
@@ -595,10 +659,108 @@ public final class RoadService {
                 int dist = (int) Math.round(RoyalPrices.horizontalDistance(start, end));
                 if (dist > cfg.maxSegmentDistance() || dist < 4)
                     continue;
+                long estUpkeep = projectedRoadDailyUpkeep(dist, cfg);
+                if (estUpkeep > 0L && estUpkeep > netDaily)
+                    continue;
                 long minStipend = upfrontStipend(dist, cfg);
                 if (stipendEnabled && minStipend > 0 && !RoyalPrices.npcCanAfford(spendable, minStipend, reserve))
                     continue;
                 candidates.add(new Candidate(a, m, dist));
+            }
+        }
+        // Artisan road obsession: once all members connect to capital, wealthy realms build extra trade & feudal links.
+        if (candidates.isEmpty() && artisan && netDaily >= ARTISAN_NETWORK_NET_DAILY) {
+            long sameRealmLinks = roadData.segmentsForKingdom(k.id()).stream()
+                    .filter(seg -> (seg.isActive() || seg.isCompleted() || seg.isPausedUpkeep())
+                            && k.id().equals(kingdomData.owner(seg.villageA()))
+                            && k.id().equals(kingdomData.owner(seg.villageB())))
+                    .count();
+            int maxLinks = Math.max(0, members.size() * 2 - 2);
+            if (members.size() >= 2 && sameRealmLinks < maxLinks) {
+                List<UUID> memberList = new ArrayList<>(members);
+                memberList.sort(Comparator.naturalOrder());
+                for (int i = 0; i < memberList.size(); i++) {
+                    UUID v1Id = memberList.get(i);
+                    Village v1 = PoliticsService.village(level, v1Id);
+                    if (v1 == null)
+                        continue;
+                    VillageType t1 = ModCultures.getVillageType(v1.getVillageTypeId());
+                    if (t1 == null || t1.loneBuilding())
+                        continue;
+                    for (int j = i + 1; j < memberList.size(); j++) {
+                        UUID v2Id = memberList.get(j);
+                        if (roadData.hasActiveOrCompletedLink(v1Id, v2Id))
+                            continue;
+                        if (cooldowns.getOrDefault(VillagePair.of(v1Id, v2Id), -1L) > day)
+                            continue;
+                        Village v2 = PoliticsService.village(level, v2Id);
+                        if (v2 == null)
+                            continue;
+                        VillageType t2 = ModCultures.getVillageType(v2.getVillageTypeId());
+                        if (t2 == null || t2.loneBuilding())
+                            continue;
+                        BlockPos start = borderPostOrCenter(v1, v2.getCenter());
+                        BlockPos end = borderPostOrCenter(v2, start);
+                        int dist = (int) Math.round(RoyalPrices.horizontalDistance(start, end));
+                        if (dist > cfg.maxSegmentDistance() || dist < 4)
+                            continue;
+                        long estUpkeep = projectedRoadDailyUpkeep(dist, cfg);
+                        if (estUpkeep > 0L && estUpkeep > netDaily)
+                            continue;
+                        long minStipend = upfrontStipend(dist, cfg);
+                        if (stipendEnabled && minStipend > 0
+                                && !RoyalPrices.npcCanAfford(spendable, minStipend, reserve))
+                            continue;
+                        candidates.add(new Candidate(v1Id, v2Id, dist));
+                    }
+                }
+            }
+            if (feudalData != null) {
+                List<UUID> partnerCaps = new ArrayList<>();
+                for (var vc : feudalData.vassalsOf(k.id())) {
+                    Kingdom vassal = kingdomData.kingdom(vc.vassalKingdomId());
+                    if (vassal != null && vassal.active() && !vassal.fallen())
+                        partnerCaps.add(vassal.capital());
+                }
+                var myContract = com.millenairekingdoms.feudal.VassalService.activeContract(
+                        kingdomData, feudalData, k.id());
+                if (myContract != null) {
+                    Kingdom suz = kingdomData.kingdom(myContract.suzerainKingdomId());
+                    if (suz != null && suz.active() && !suz.fallen())
+                        partnerCaps.add(suz.capital());
+                }
+                for (UUID partnerCapId : partnerCaps) {
+                    Village pv = PoliticsService.village(level, partnerCapId);
+                    if (pv == null)
+                        continue;
+                    VillageType pType = ModCultures.getVillageType(pv.getVillageTypeId());
+                    if (pType == null || pType.loneBuilding())
+                        continue;
+                    for (UUID mId : members) {
+                        if (!areEndpointsValidForRoad(level, kingdomData, k.id(), mId, partnerCapId))
+                            continue;
+                        if (roadData.hasActiveOrCompletedLink(mId, partnerCapId))
+                            continue;
+                        if (cooldowns.getOrDefault(VillagePair.of(mId, partnerCapId), -1L) > day)
+                            continue;
+                        Village mv = PoliticsService.village(level, mId);
+                        if (mv == null)
+                            continue;
+                        VillageType mType = ModCultures.getVillageType(mv.getVillageTypeId());
+                        if (mType == null || mType.loneBuilding())
+                            continue;
+                        BlockPos start = borderPostOrCenter(mv, pv.getCenter());
+                        BlockPos end = borderPostOrCenter(pv, start);
+                        int dist = (int) Math.round(RoyalPrices.horizontalDistance(start, end));
+                        if (dist > cfg.maxSegmentDistance() || dist < 4)
+                            continue;
+                        long minStipend = upfrontStipend(dist, cfg);
+                        if (stipendEnabled && minStipend > 0
+                                && !RoyalPrices.npcCanAfford(spendable, minStipend, reserve))
+                            continue;
+                        candidates.add(new Candidate(mId, partnerCapId, dist));
+                    }
+                }
             }
         }
         if (candidates.isEmpty())

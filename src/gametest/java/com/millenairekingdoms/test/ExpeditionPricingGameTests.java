@@ -188,6 +188,126 @@ public final class ExpeditionPricingGameTests {
         }
     }
 
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 400)
+    public static void unloadedCapitalPaysExpeditionFromPendingPoolAndRefundsOnPrune(GameTestHelper h) {
+        var level = h.getLevel();
+        var data = KingdomSavedData.get(level);
+        var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+        boolean oldFeudal = com.millenairekingdoms.feudal.FeudalConfig.ENABLED.get();
+        com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(true);
+        var farPos = new net.minecraft.core.BlockPos(2_630_000, -50, 2_630_000);
+        var targetPos = farPos.offset(160, 0, 0);
+        var farCap = unloadedVillage(level, "UnloadedExpCap", farPos);
+        var farTarget = unloadedVillage(level, "UnloadedExpTarget", targetPos);
+        var farK = data.create("UnloadedExpRealm " + UUID.randomUUID().toString().substring(0, 6),
+                farCap.getId().uuid());
+        UUID order1Id = null;
+        UUID order2Id = null;
+        try {
+            var guardType = org.millenaire.culture.ModCultures.getAllVillagerTypes()
+                    .values()
+                    .stream()
+                    .filter(t -> t.isRaider() && t.baseAttackStrength() > 0)
+                    .findFirst()
+                    .orElseThrow();
+            farCap.addVillager(UUID.randomUUID(), guardType.id());
+            h.assertTrue(!com.millenairekingdoms.economy.TreasuryService.loaded(level, farK),
+                    "Far capital chunk must be genuinely unloaded");
+            h.assertTrue(ExpeditionPricingService.spendableTreasury(level, data, farK.id()) == -1L,
+                    "Unloaded capital with empty pending pool must report -1");
+
+            // Earned pending tax pool: owed (80) + crownOwed (40) = 120.
+            data.creditOwed(farK.id(), 80L);
+            feudal.addCrownOwed(farK.id(), 40L);
+            h.assertTrue(ExpeditionPricingService.spendableTreasury(level, data, farK.id()) == 120L,
+                    "Unloaded capital must expose owed + crownOwed pending pool as spendable");
+
+            // Debt still blocks spending even when pending pool is positive.
+            feudal.addTreasuryDebt(farK.id(), 5L);
+            h.assertTrue(ExpeditionPricingService.spendableTreasury(level, data, farK.id()) == 0L,
+                    "Debt must block unloaded pending pool spending");
+            feudal.reduceTreasuryDebt(farK.id(), 5L);
+
+            long now = level.getGameTime();
+            var order1 = RaidOrderService.orderNpc(level, data, farK.id(), farTarget.getId().uuid(),
+                    farCap.getId().uuid(), now + 5000L, now + 24000L);
+            order1Id = order1.id();
+            long afterOrder1 = com.millenairekingdoms.economy.TreasuryService.pendingPool(level, data, farK.id());
+            h.assertTrue(!com.millenairekingdoms.economy.TreasuryService.loaded(level, farK)
+                            && order1.quotedCost() > 0L
+                            && afterOrder1 == 120L - order1.quotedCost()
+                            && feudal.pendingExpeditionPayment(order1.id()) != null,
+                    "Unloaded NPC raid must debit pending pool and persist a reservation without loading chunks");
+
+            // Prune order without launching -> process() must refund back to pending pool.
+            data.removeOrder(order1.id());
+            RaidOrderService.process(level);
+            h.assertTrue(com.millenairekingdoms.economy.TreasuryService.pendingPool(level, data, farK.id()) == 120L
+                            && feudal.pendingExpeditionPayment(order1.id()) == null,
+                    "Pruned unloaded expedition order must be refunded back to pending pool");
+
+            // Second order: launch raid receipt and remove order -> process() must commit (not refund).
+            var order2 = RaidOrderService.orderNpc(level, data, farK.id(), farTarget.getId().uuid(),
+                    farCap.getId().uuid(), now + 5000L, now + 24000L);
+            order2Id = order2.id();
+            long expectedSpent = 120L - order2.quotedCost();
+            data.beginIdentified(farCap.getId().uuid(), farTarget.getId().uuid(), now + 1L, null, order2.id(),
+                    order2.id());
+            data.removeOrder(order2.id());
+            RaidOrderService.process(level);
+            h.assertTrue(com.millenairekingdoms.economy.TreasuryService.pendingPool(level, data, farK.id())
+                                    == expectedSpent
+                            && feudal.pendingExpeditionPayment(order2.id()) == null,
+                    "Launched unloaded expedition order must keep fee committed and clear reservation");
+            h.succeed();
+        } finally {
+            if (order1Id != null) {
+                data.removeOrder(order1Id);
+                feudal.removePendingExpeditionPayment(order1Id);
+            }
+            if (order2Id != null) {
+                data.removeOrder(order2Id);
+                feudal.removePendingExpeditionPayment(order2Id);
+            }
+            feudal.clearTreasuryDebt(farK.id());
+            long remCrown = feudal.crownOwed(farK.id());
+            if (remCrown > 0L)
+                feudal.consumeCrownOwed(farK.id(), remCrown);
+            long remOwed = data.owed(farK.id());
+            if (remOwed > 0L)
+                data.delivered(farK.id(), remOwed);
+            var mgr = org.millenaire.village.VillageSavedData.get(level).getVillageManager();
+            mgr.removeVillage(farCap.getId());
+            mgr.removeVillage(farTarget.getId());
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(oldFeudal);
+        }
+    }
+
+    private static org.millenaire.village.Village unloadedVillage(
+            net.minecraft.server.level.ServerLevel level, String name, net.minecraft.core.BlockPos origin) {
+        var plan = org.millenaire.culture.ModCultures.getAllBuildingPlans().values().stream()
+                .filter(p -> p.id().toString().equals("millenaire:byzantines/archives_a_0"))
+                .findFirst()
+                .orElseThrow();
+        var type = org.millenaire.culture.ModCultures.getAllVillageTypes().values().stream()
+                .filter(t -> t.culture().equals(plan.culture()) && !t.loneBuilding() && !t.playerControlled())
+                .findFirst()
+                .orElseThrow();
+        var v = new org.millenaire.village.Village(
+                org.millenaire.village.VillageId.random(), type.culture(), type.id(), origin);
+        v.setVillageName(name);
+        var hall = new org.millenaire.building.BuildingInstance(
+                org.millenaire.building.BuildingId.random(), plan.id(), origin,
+                net.minecraft.world.level.block.Rotation.NONE, org.millenaire.building.BuildingInstance.Status.COMPLETE,
+                null, "a", 2);
+        hall.resolveSpecialPoints(plan);
+        hall.initInventory();
+        v.addBuilding(hall);
+        v.setActive(false);
+        org.millenaire.village.VillageSavedData.get(level).getVillageManager().addVillage(v);
+        return v;
+    }
+
     private static void invalid(GameTestHelper h, Runnable action) {
         boolean rejected = false;
         try {

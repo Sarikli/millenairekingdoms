@@ -253,4 +253,100 @@ public final class AtlasViewGameTests {
             h.succeed();
         }
     }
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 400)
+    public static void terrainSnapshotSamplesBiomesWithoutLoadingChunksAndRejectsMalformedRequests(GameTestHelper h) {
+        var level = h.getLevel();
+        var player = new Stage5Support.TestPlayer(level, "Terrain viewer");
+        player.setPos(0, 64, 0);
+        int loadedBefore = level.getChunkSource().getLoadedChunksCount();
+        var req = new ChronicleRequestPayload(UUID.randomUUID(), 1, "TERRAIN", Optional.empty(), "", 0,
+                Long.MAX_VALUE, Optional.empty(), "-1536,-1536,16,96,96", Optional.empty(), Optional.empty());
+        var view = AtlasViews.build(player, req);
+        h.assertTrue(level.getChunkSource().getLoadedChunksCount() == loadedBefore,
+                "Terrain noise sampling must never load any chunks");
+        var payload = new com.millenairekingdoms.network.ChronicleViewPayload(view);
+        h.assertTrue(payload.view().sizeInBytes() <= com.millenairekingdoms.network.ChronicleViewPayload.MAX_BYTES,
+                "Terrain snapshot must fit cleanly inside ChronicleViewPayload limit");
+        var terrain = view.getCompound("terrain");
+        byte[] cells = terrain.getByteArray("cells");
+        h.assertTrue(terrain.getInt("minX") == -1536 && terrain.getInt("minZ") == -1536
+                        && terrain.getInt("step") == AtlasTerrain.FIXED_TILE_STEP
+                        && terrain.getInt("cols") == AtlasTerrain.FIXED_TILE_CELLS
+                        && terrain.getInt("rows") == AtlasTerrain.FIXED_TILE_CELLS
+                        && cells.length == AtlasTerrain.FIXED_TILE_CELLS * AtlasTerrain.FIXED_TILE_CELLS,
+                "Terrain snapshot metadata and fixed tile cell grid length must match request");
+        for (byte cell : cells) {
+            h.assertTrue(cell >= 0 && cell < AtlasTerrain.paletteSize(),
+                    "Every classified terrain byte must be a valid palette index");
+        }
+        for (String bad : List.of("", "bad", "0,0,1,10,10", "0,0,64,200,10", "0,0,16,97,96",
+                "40000000,0,64,10,10")) {
+            var badReq = new ChronicleRequestPayload(UUID.randomUUID(), 2, "TERRAIN", Optional.empty(), "", 0,
+                    Long.MAX_VALUE, Optional.empty(), bad, Optional.empty(), Optional.empty());
+            boolean refused = false;
+            try {
+                AtlasViews.build(player, badReq);
+            } catch (IllegalArgumentException expected) {
+                refused = true;
+            }
+            h.assertTrue(refused, "Malformed or oversized terrain spec must be rejected: " + bad);
+        }
+        h.succeed();
+    }
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void influenceZonesMergeSameKingdomRespectOceansAndRiversAndStaySeamlessAcrossTileEdges(
+            GameTestHelper h) {
+        int cps = AtlasTerrain.FIXED_TILE_CELLS;
+
+        // 1. Additive same-kingdom core merge across forest + river gap without bloating outer edge.
+        AtlasInfluence.TerrainSampler forestWithRiver = (cx, cz) -> cx == 40 ? AtlasTerrain.RIVER : AtlasTerrain.FOREST;
+        var leftOnly = AtlasInfluence.computeTile(0, 0, List.of(
+                new AtlasInfluence.Site(272, 400, (short) 1, AtlasInfluence.MEMBER_BUDGET)), forestWithRiver);
+        var merged = AtlasInfluence.computeTile(0, 0, List.of(
+                new AtlasInfluence.Site(272, 400, (short) 1, AtlasInfluence.MEMBER_BUDGET),
+                new AtlasInfluence.Site(1008, 400, (short) 1, AtlasInfluence.MEMBER_BUDGET)), forestWithRiver);
+        int midIdx = 25 * cps + 40;
+        h.assertTrue(!leftOnly.empty() && leftOnly.owner()[midIdx] == 0,
+                "Single village must not bloat far enough to claim midpoint across forest and river alone");
+        h.assertTrue(!merged.empty() && merged.owner()[midIdx] == 1 && merged.border()[midIdx] == 0,
+                "Same-kingdom villages must merge additively across forest and river with no internal border");
+
+        // 2. Ocean blocks influence cleanly right at the coastline.
+        var coast = AtlasInfluence.computeTile(0, 0, List.of(
+                new AtlasInfluence.Site(400, 400, (short) 1, AtlasInfluence.MEMBER_BUDGET)),
+                (cx, cz) -> cx >= 30 ? AtlasTerrain.OCEAN : AtlasTerrain.PLAINS);
+        int landEdge = 25 * cps + 29;
+        int oceanCell = 25 * cps + 30;
+        h.assertTrue(!coast.empty() && coast.owner()[oceanCell] == 0
+                        && coast.owner()[landEdge] == 1
+                        && (coast.border()[landEdge] & AtlasInfluence.BORDER_E) != 0,
+                "Ocean must stop influence at the coastline and emit an east outer border");
+
+        // 3. River acts as a natural frontier between rival kingdoms.
+        var river = AtlasInfluence.computeTile(0, 0, List.of(
+                new AtlasInfluence.Site(400, 400, (short) 1, AtlasInfluence.MEMBER_BUDGET),
+                new AtlasInfluence.Site(720, 400, (short) 2, AtlasInfluence.MEMBER_BUDGET)),
+                (cx, cz) -> cx == 35 ? AtlasTerrain.RIVER : AtlasTerrain.PLAINS);
+        int westBank = 25 * cps + 34;
+        int riverCell = 25 * cps + 35;
+        int eastBank = 25 * cps + 36;
+        h.assertTrue(!river.empty() && river.owner()[westBank] == 1 && river.owner()[eastBank] == 2
+                        && river.owner()[riverCell] == 1
+                        && (river.border()[riverCell] & AtlasInfluence.BORDER_E) != 0
+                        && (river.border()[eastBank] & AtlasInfluence.BORDER_W) != 0,
+                "Rival kingdoms must meet along the river with outer borders on both sides of the seam");
+
+        // 4. Seamless across fixed tile boundary x = 1536 (tile 0 col 95 <-> tile 1 col 0).
+        var seamSites = List.of(new AtlasInfluence.Site(1376, 400, (short) 1, AtlasInfluence.CAPITAL_BUDGET));
+        var tile0 = AtlasInfluence.computeTile(0, 0, seamSites, (cx, cz) -> AtlasTerrain.PLAINS);
+        var tile1 = AtlasInfluence.computeTile(1, 0, seamSites, (cx, cz) -> AtlasTerrain.PLAINS);
+        int t0Right = 25 * cps + (cps - 1);
+        int t1Left = 25 * cps;
+        h.assertTrue(!tile0.empty() && !tile1.empty()
+                        && tile0.owner()[t0Right] == 1 && tile1.owner()[t1Left] == 1
+                        && (tile0.border()[t0Right] & AtlasInfluence.BORDER_E) == 0
+                        && (tile1.border()[t1Left] & AtlasInfluence.BORDER_W) == 0,
+                "Influence zones must continue seamlessly across fixed tile edges with zero fake seam border");
+        h.succeed();
+    }
 }

@@ -1,7 +1,9 @@
 package com.millenairekingdoms.client;
 
 import com.millenairekingdoms.atlas.AtlasColors;
+import com.millenairekingdoms.atlas.AtlasInfluence;
 import com.millenairekingdoms.atlas.AtlasLabels;
+import com.millenairekingdoms.atlas.AtlasTerrain;
 import com.millenairekingdoms.network.ChronicleRequestPayload;
 import java.util.*;
 import net.minecraft.client.gui.GuiGraphics;
@@ -18,7 +20,11 @@ import net.neoforged.neoforge.network.PacketDistributor;
 /** Independent full-screen atlas. No terrain requests, world mutation or external mapping mod. */
 final class AtlasScreen extends Screen {
     private Object languageState;
-    private record Pending(String mode, UUID kingdom, UUID cursor, int generation) {}
+    private record Pending(String mode, UUID kingdom, UUID cursor, int generation, String search) {
+        Pending(String mode, UUID kingdom, UUID cursor, int generation) {
+            this(mode, kingdom, cursor, generation, "");
+        }
+    }
     private final Screen parent;
     private final UUID session = UUID.randomUUID(), event, village;
     private final Map<UUID, CompoundTag> sites = new LinkedHashMap<>(), kingdoms = new LinkedHashMap<>(),
@@ -34,7 +40,23 @@ final class AtlasScreen extends Screen {
     private CompoundTag info = new CompoundTag(), pin = new CompoundTag();
     private UUID selectedKingdom, selectedVillage;
     private double centerX, centerZ, zoom = .09;
+    private record TileKey(int tx, int tz) {}
+    private record TerrainTile(int minX, int minZ, byte[] cells) {}
+    private static final int MAX_CACHED_TILES = 128;
+    private static final int MAX_FETCH_TILE_RADIUS = 4;
     private boolean centered, showPanel = true, showInfo, dragging;
+    private String terrainDimension = "";
+    private final Map<TileKey, TerrainTile> terrainTiles = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<TileKey, TerrainTile> eldest) {
+            return size() > MAX_CACHED_TILES;
+        }
+    };
+    private final Set<TileKey> failedTerrainTiles = new HashSet<>();
+    private String influenceRevision = "", influenceDimension = "";
+    private List<AtlasInfluence.Site> influenceSites = List.of();
+    private List<AtlasInfluence.OwnerStyle> influenceStyles = List.of();
+    private final Map<TileKey, AtlasInfluence.InfluenceTile> influenceTiles = new HashMap<>();
     private UUID paneRealm;
     private boolean paneInfo;
     private KingdomScreen.RowList rows;
@@ -82,6 +104,14 @@ final class AtlasScreen extends Screen {
             info = new CompoundTag();
             pin = new CompoundTag();
             centered = false;
+            terrainTiles.clear();
+            failedTerrainTiles.clear();
+            terrainDimension = "";
+            influenceTiles.clear();
+            influenceSites = List.of();
+            influenceStyles = List.of();
+            influenceRevision = "";
+            influenceDimension = "";
             refresh();
         }
         if (languageState != net.minecraft.locale.Language.getInstance()) {
@@ -103,8 +133,31 @@ final class AtlasScreen extends Screen {
             status = "unavailable";
             return;
         }
-        if (!waiting.isEmpty() || ticks - lastSent < 5 || queue.isEmpty())
+        if (!waiting.isEmpty() || ticks - lastSent < 5)
             return;
+        if (queue.isEmpty()) {
+            if (centered && !dragging && mapRight > mapLeft && mapBottom > mapTop) {
+                if (!terrainDimension.equals(dimension)) {
+                    terrainTiles.clear();
+                    failedTerrainTiles.clear();
+                    terrainDimension = dimension;
+                }
+                TileKey missing = nextMissingTerrainTile();
+                if (missing != null) {
+                    int minX = missing.tx() * AtlasTerrain.FIXED_TILE_BLOCKS;
+                    int minZ = missing.tz() * AtlasTerrain.FIXED_TILE_BLOCKS;
+                    String spec = minX + "," + minZ + "," + AtlasTerrain.FIXED_TILE_STEP + ","
+                            + AtlasTerrain.FIXED_TILE_CELLS + "," + AtlasTerrain.FIXED_TILE_CELLS;
+                    lastSent = ticks;
+                    long id = ++serial;
+                    waiting.put(id, new Pending("TERRAIN", null, null, generation, spec));
+                    PacketDistributor.sendToServer(
+                            new ChronicleRequestPayload(session, id, "TERRAIN", Optional.empty(), "", 0,
+                                    Long.MAX_VALUE, Optional.empty(), spec, Optional.empty(), Optional.empty()));
+                }
+            }
+            return;
+        }
         lastSent = ticks;
         var p = queue.remove();
         if (p.generation != generation)
@@ -113,7 +166,8 @@ final class AtlasScreen extends Screen {
         waiting.put(id, p);
         PacketDistributor.sendToServer(
                 new ChronicleRequestPayload(session, id, p.mode, Optional.ofNullable(p.kingdom), "", 0, Long.MAX_VALUE,
-                        Optional.ofNullable(p.cursor), "", Optional.ofNullable(event), Optional.ofNullable(village)));
+                        Optional.ofNullable(p.cursor), p.search, Optional.ofNullable(event),
+                        Optional.ofNullable(village)));
     }
     void receive(CompoundTag view) {
         if (!view.hasUUID("session") || !view.getUUID("session").equals(session))
@@ -127,7 +181,38 @@ final class AtlasScreen extends Screen {
             return;
         }
         if (view.contains("error")) {
-            status = "unavailable";
+            if (pending.mode.equals("TERRAIN")) {
+                markTileFailed(pending.search());
+            } else {
+                status = "unavailable";
+            }
+            return;
+        }
+        if (pending.mode.equals("TERRAIN")) {
+            var terrain = view.getCompound("terrain");
+            String dim = view.getString("dimension");
+            int minX = terrain.getInt("minX");
+            int minZ = terrain.getInt("minZ");
+            int cols = terrain.getInt("cols");
+            int rowsCount = terrain.getInt("rows");
+            int step = terrain.getInt("step");
+            byte[] cells = terrain.getByteArray("cells");
+            if (dim.equals(dimension) && step == AtlasTerrain.FIXED_TILE_STEP
+                    && cols == AtlasTerrain.FIXED_TILE_CELLS && rowsCount == AtlasTerrain.FIXED_TILE_CELLS
+                    && cells.length == cols * rowsCount) {
+                terrainDimension = dim;
+                TileKey key = new TileKey(Math.floorDiv(minX, AtlasTerrain.FIXED_TILE_BLOCKS),
+                        Math.floorDiv(minZ, AtlasTerrain.FIXED_TILE_BLOCKS));
+                terrainTiles.put(key, new TerrainTile(minX, minZ, cells));
+                failedTerrainTiles.remove(key);
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        influenceTiles.remove(new TileKey(key.tx() + dx, key.tz() + dz));
+                    }
+                }
+            } else {
+                markTileFailed(pending.search());
+            }
             return;
         }
         if (pending.mode.equals("INFO")) {
@@ -213,6 +298,7 @@ final class AtlasScreen extends Screen {
         revision = frame.revision();
         dimension = frame.dimension();
         hasFrame = true;
+        rebuildInfluenceIndex();
         if (!centered) {
             var focus = sites.values()
                                 .stream()
@@ -435,11 +521,341 @@ final class AtlasScreen extends Screen {
         }
         return nearest;
     }
+    private void markTileFailed(String spec) {
+        if (spec == null)
+            return;
+        String[] parts = spec.split(",", -1);
+        if (parts.length != 5)
+            return;
+        try {
+            int minX = Integer.parseInt(parts[0]);
+            int minZ = Integer.parseInt(parts[1]);
+            failedTerrainTiles.add(new TileKey(Math.floorDiv(minX, AtlasTerrain.FIXED_TILE_BLOCKS),
+                    Math.floorDiv(minZ, AtlasTerrain.FIXED_TILE_BLOCKS)));
+        } catch (NumberFormatException ignored) {}
+    }
+    private TileKey nextMissingTerrainTile() {
+        int tileBlocks = AtlasTerrain.FIXED_TILE_BLOCKS;
+        int centerTx = Math.floorDiv((int) Math.floor(centerX), tileBlocks);
+        int centerTz = Math.floorDiv((int) Math.floor(centerZ), tileBlocks);
+        int minTx = Math.max(centerTx - MAX_FETCH_TILE_RADIUS,
+                Math.floorDiv((int) Math.floor(wx(mapLeft)), tileBlocks));
+        int maxTx = Math.min(centerTx + MAX_FETCH_TILE_RADIUS,
+                Math.floorDiv((int) Math.floor(wx(mapRight)), tileBlocks));
+        int minTz = Math.max(centerTz - MAX_FETCH_TILE_RADIUS,
+                Math.floorDiv((int) Math.floor(wz(mapTop)), tileBlocks));
+        int maxTz = Math.min(centerTz + MAX_FETCH_TILE_RADIUS,
+                Math.floorDiv((int) Math.floor(wz(mapBottom)), tileBlocks));
+        long limit = AtlasTerrain.MAX_COORD - tileBlocks;
+        TileKey best = null;
+        long bestDistSq = Long.MAX_VALUE;
+        for (int tz = minTz; tz <= maxTz; tz++) {
+            long worldZ = (long) tz * tileBlocks;
+            if (Math.abs(worldZ) > limit)
+                continue;
+            for (int tx = minTx; tx <= maxTx; tx++) {
+                long worldX = (long) tx * tileBlocks;
+                if (Math.abs(worldX) > limit)
+                    continue;
+                TileKey key = new TileKey(tx, tz);
+                if (terrainTiles.containsKey(key) || failedTerrainTiles.contains(key))
+                    continue;
+                long dx = tx - centerTx;
+                long dz = tz - centerTz;
+                long d2 = dx * dx + dz * dz;
+                if (best == null || d2 < bestDistSq
+                        || (d2 == bestDistSq && (tx < best.tx() || (tx == best.tx() && tz < best.tz())))) {
+                    best = key;
+                    bestDistSq = d2;
+                }
+            }
+        }
+        return best;
+    }
+    private void rebuildInfluenceIndex() {
+        List<AtlasInfluence.OwnerStyle> styles = new ArrayList<>();
+        styles.add(new AtlasInfluence.OwnerStyle(0, 0)); // index 0 = unclaimed
+        Map<UUID, Short> kingdomOwners = new HashMap<>();
+        List<UUID> kingdomIds = sites.values().stream()
+                .filter(s -> s.hasUUID("kingdom"))
+                .map(s -> s.getUUID("kingdom"))
+                .distinct()
+                .sorted()
+                .toList();
+        Map<UUID, CompoundTag> sampleByKingdom = new HashMap<>();
+        for (var s : sites.values()) {
+            if (s.hasUUID("kingdom"))
+                sampleByKingdom.putIfAbsent(s.getUUID("kingdom"), s);
+        }
+        for (UUID kid : kingdomIds) {
+            if (styles.size() >= Short.MAX_VALUE)
+                break;
+            CompoundTag sample = sampleByKingdom.get(kid);
+            boolean hasSuz = sample.contains("suzerainColor", net.minecraft.nbt.Tag.TAG_INT);
+            int suzColor = hasSuz ? sample.getInt("suzerainColor") : 0;
+            short id = (short) styles.size();
+            kingdomOwners.put(kid, id);
+            styles.add(AtlasInfluence.styleFor(sample.getInt("politicalColor"), hasSuz, suzColor, false));
+        }
+
+        List<AtlasInfluence.Site> builtSites = new ArrayList<>(sites.size());
+        List<CompoundTag> sortedSites = sites.values().stream()
+                .sorted(Comparator.comparing(s -> s.getUUID("id")))
+                .toList();
+        for (var s : sortedSites) {
+            short ownerId;
+            int budget;
+            if (s.hasUUID("kingdom")) {
+                Short mapped = kingdomOwners.get(s.getUUID("kingdom"));
+                if (mapped == null)
+                    continue;
+                ownerId = mapped;
+                budget = s.getBoolean("capital") ? AtlasInfluence.CAPITAL_BUDGET : AtlasInfluence.MEMBER_BUDGET;
+            } else {
+                if (styles.size() >= Short.MAX_VALUE)
+                    continue;
+                ownerId = (short) styles.size();
+                styles.add(AtlasInfluence.styleFor(s.getInt("politicalColor"), false, 0, true));
+                budget = AtlasInfluence.INDEPENDENT_BUDGET;
+            }
+            builtSites.add(new AtlasInfluence.Site(s.getInt("x"), s.getInt("z"), ownerId, budget));
+        }
+        influenceStyles = styles;
+        influenceSites = builtSites;
+        influenceTiles.clear();
+        influenceRevision = revision;
+        influenceDimension = dimension;
+    }
+    private byte sampleCachedTerrain(int worldCellX, int worldCellZ) {
+        int cellsPerSide = AtlasTerrain.FIXED_TILE_CELLS;
+        int tx = Math.floorDiv(worldCellX, cellsPerSide);
+        int tz = Math.floorDiv(worldCellZ, cellsPerSide);
+        TerrainTile t = terrainTiles.get(new TileKey(tx, tz));
+        if (t == null)
+            return AtlasTerrain.PLAINS;
+        int lc = Math.floorMod(worldCellX, cellsPerSide);
+        int lr = Math.floorMod(worldCellZ, cellsPerSide);
+        return t.cells()[lr * cellsPerSide + lc];
+    }
+    private static byte blockBorderMask(AtlasInfluence.InfluenceTile inf, int cellsPerSide,
+            int r, int c, int stride, short ownerId) {
+        if (stride == 1)
+            return inf.border()[r * cellsPerSide + c];
+        byte mask = 0;
+        int rEnd = Math.min(cellsPerSide, r + stride);
+        int cEnd = Math.min(cellsPerSide, c + stride);
+        for (int cc = c; cc < cEnd; cc++) {
+            if (inf.owner()[r * cellsPerSide + cc] == ownerId
+                    && (inf.border()[r * cellsPerSide + cc] & AtlasInfluence.BORDER_N) != 0)
+                mask |= AtlasInfluence.BORDER_N;
+            if (inf.owner()[(rEnd - 1) * cellsPerSide + cc] == ownerId
+                    && (inf.border()[(rEnd - 1) * cellsPerSide + cc] & AtlasInfluence.BORDER_S) != 0)
+                mask |= AtlasInfluence.BORDER_S;
+        }
+        for (int rr = r; rr < rEnd; rr++) {
+            if (inf.owner()[rr * cellsPerSide + c] == ownerId
+                    && (inf.border()[rr * cellsPerSide + c] & AtlasInfluence.BORDER_W) != 0)
+                mask |= AtlasInfluence.BORDER_W;
+            if (inf.owner()[rr * cellsPerSide + (cEnd - 1)] == ownerId
+                    && (inf.border()[rr * cellsPerSide + (cEnd - 1)] & AtlasInfluence.BORDER_E) != 0)
+                mask |= AtlasInfluence.BORDER_E;
+        }
+        return mask;
+    }
+    private static int tileRenderStride(int step, double currentZoom) {
+        int raw = Math.max(1, (int) Math.floor(0.9 / (step * Math.max(0.001, currentZoom))));
+        for (int d : new int[] {1, 2, 3, 4, 6, 8, 12, 16}) {
+            if (raw <= d)
+                return d;
+        }
+        return 16;
+    }
+    private static boolean inTriangle(double px, double py, double ax, double ay, double bx, double by,
+            double cx, double cy) {
+        double d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+        double d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+        double d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+        boolean hasNeg = (d1 < 0.0) || (d2 < 0.0) || (d3 < 0.0);
+        boolean hasPos = (d1 > 0.0) || (d2 > 0.0) || (d3 > 0.0);
+        return !(hasNeg && hasPos);
+    }
+    private static void drawPlayerArrow(GuiGraphics g, int cx, int cy, double dx, double dy) {
+        double tipX = dx * 7.5, tipY = dy * 7.5;
+        double leftX = -dx * 5.0 - dy * 4.8, leftY = -dy * 5.0 + dx * 4.8;
+        double notchX = -dx * 2.2, notchY = -dy * 2.2;
+        double rightX = -dx * 5.0 + dy * 4.8, rightY = -dy * 5.0 - dx * 4.8;
+        final int r = 9;
+        final int size = r * 2 + 1;
+        boolean[][] mask = new boolean[size][size];
+        for (int py = -r; py <= r; py++) {
+            for (int px = -r; px <= r; px++) {
+                boolean hit = inTriangle(px, py, tipX, tipY, leftX, leftY, notchX, notchY)
+                        || inTriangle(px, py, tipX, tipY, notchX, notchY, rightX, rightY);
+                mask[py + r][px + r] = hit;
+            }
+        }
+        for (int iy = 0; iy < size; iy++) {
+            for (int ix = 0; ix < size; ix++) {
+                int gx = cx + ix - r;
+                int gy = cy + iy - r;
+                if (mask[iy][ix]) {
+                    g.fill(gx, gy, gx + 1, gy + 1, 0xFFE63946);
+                } else {
+                    boolean border = false;
+                    for (int ny = Math.max(0, iy - 1); ny <= Math.min(size - 1, iy + 1) && !border; ny++) {
+                        for (int nx = Math.max(0, ix - 1); nx <= Math.min(size - 1, ix + 1); nx++) {
+                            if (mask[ny][nx]) {
+                                border = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (border)
+                        g.fill(gx, gy, gx + 1, gy + 1, 0xFF14110E);
+                }
+            }
+        }
+        g.fill(cx - 1, cy - 1, cx + 1, cy + 1, 0xFFFFFFFF);
+    }
+    private boolean playerVisibleOnMap() {
+        return minecraft != null && minecraft.player != null && minecraft.level != null
+                && minecraft.level.dimension().location().toString().equals(dimension)
+                && inside(sx(minecraft.player.getX()), sy(minecraft.player.getZ()));
+    }
     @Override
     public void renderBackground(GuiGraphics g, int mx, int my, float tick) {
         g.fill(0, 0, width, height, 0xFFF0DDB0);
         g.fill(mapLeft, mapTop, mapRight, mapBottom, 0xFFCEC29E);
         g.enableScissor(mapLeft, mapTop, mapRight, mapBottom);
+        if (!terrainTiles.isEmpty() && terrainDimension.equals(dimension)) {
+            int step = AtlasTerrain.FIXED_TILE_STEP;
+            int cellsPerSide = AtlasTerrain.FIXED_TILE_CELLS;
+            int tileBlocks = AtlasTerrain.FIXED_TILE_BLOCKS;
+            int stride = tileRenderStride(step, zoom);
+            int visMinTx = Math.floorDiv((int) Math.floor(wx(mapLeft)), tileBlocks);
+            int visMaxTx = Math.floorDiv((int) Math.floor(wx(mapRight)), tileBlocks);
+            int visMinTz = Math.floorDiv((int) Math.floor(wz(mapTop)), tileBlocks);
+            int visMaxTz = Math.floorDiv((int) Math.floor(wz(mapBottom)), tileBlocks);
+            int computedThisFrame = 0;
+            int borderPx = zoom >= 0.25 ? 2 : 1;
+            boolean influenceReady = !influenceSites.isEmpty()
+                    && influenceDimension.equals(dimension) && influenceRevision.equals(revision);
+            for (int tz = visMinTz; tz <= visMaxTz; tz++) {
+                for (int tx = visMinTx; tx <= visMaxTx; tx++) {
+                    TileKey key = new TileKey(tx, tz);
+                    TerrainTile tile = terrainTiles.get(key);
+                    if (tile == null)
+                        continue;
+                    for (int r = 0; r < cellsPerSide; r += stride) {
+                        int y0 = Math.round(sy((double) tile.minZ() + (long) r * step));
+                        int y1 = Math.round(sy((double) tile.minZ() + (long) (r + stride) * step));
+                        if (y1 <= mapTop || y0 >= mapBottom)
+                            continue;
+                        int clampedY0 = Math.max(mapTop, y0);
+                        int clampedY1 = Math.min(mapBottom, y1);
+                        if (clampedY1 <= clampedY0)
+                            continue;
+                        int rowOffset = r * cellsPerSide;
+                        int c = 0;
+                        while (c < cellsPerSide) {
+                            byte cat = tile.cells()[rowOffset + c];
+                            int runEnd = c + stride;
+                            while (runEnd < cellsPerSide && tile.cells()[rowOffset + runEnd] == cat)
+                                runEnd += stride;
+                            int x0 = Math.round(sx((double) tile.minX() + (long) c * step));
+                            int x1 = Math.round(sx((double) tile.minX() + (long) runEnd * step));
+                            if (x1 > mapLeft && x0 < mapRight) {
+                                int clampedX0 = Math.max(mapLeft, x0);
+                                int clampedX1 = Math.min(mapRight, x1);
+                                if (clampedX1 > clampedX0)
+                                    g.fill(clampedX0, clampedY0, clampedX1, clampedY1, AtlasTerrain.color(cat));
+                            }
+                            c = runEnd;
+                        }
+                    }
+                    if (!influenceReady)
+                        continue;
+                    AtlasInfluence.InfluenceTile inf = influenceTiles.get(key);
+                    if (inf == null && computedThisFrame < 3) {
+                        inf = AtlasInfluence.computeTile(tx, tz, influenceSites, this::sampleCachedTerrain);
+                        influenceTiles.put(key, inf);
+                        computedThisFrame++;
+                    }
+                    if (inf == null || inf.empty())
+                        continue;
+                    short[] owners = inf.owner();
+                    for (int r = 0; r < cellsPerSide; r += stride) {
+                        int y0 = Math.round(sy((double) tile.minZ() + (long) r * step));
+                        int y1 = Math.round(sy((double) tile.minZ() + (long) (r + stride) * step));
+                        if (y1 <= mapTop || y0 >= mapBottom)
+                            continue;
+                        int clampedY0 = Math.max(mapTop, y0);
+                        int clampedY1 = Math.min(mapBottom, y1);
+                        if (clampedY1 <= clampedY0)
+                            continue;
+                        int rowOffset = r * cellsPerSide;
+                        int c = 0;
+                        while (c < cellsPerSide) {
+                            short oid = owners[rowOffset + c];
+                            int runEnd = c + stride;
+                            if (oid == 0) {
+                                c = runEnd;
+                                continue;
+                            }
+                            while (runEnd < cellsPerSide && owners[rowOffset + runEnd] == oid)
+                                runEnd += stride;
+                            int x0 = Math.round(sx((double) tile.minX() + (long) c * step));
+                            int x1 = Math.round(sx((double) tile.minX() + (long) runEnd * step));
+                            if (x1 > mapLeft && x0 < mapRight) {
+                                int clampedX0 = Math.max(mapLeft, x0);
+                                int clampedX1 = Math.min(mapRight, x1);
+                                if (clampedX1 > clampedX0 && oid > 0 && oid < influenceStyles.size()) {
+                                    g.fill(clampedX0, clampedY0, clampedX1, clampedY1,
+                                            influenceStyles.get(oid).fillColor());
+                                }
+                            }
+                            c = runEnd;
+                        }
+                    }
+                    for (int r = 0; r < cellsPerSide; r += stride) {
+                        int y0 = Math.round(sy((double) tile.minZ() + (long) r * step));
+                        int y1 = Math.round(sy((double) tile.minZ() + (long) (r + stride) * step));
+                        if (y1 <= mapTop || y0 >= mapBottom)
+                            continue;
+                        int clampedY0 = Math.max(mapTop, y0);
+                        int clampedY1 = Math.min(mapBottom, y1);
+                        if (clampedY1 <= clampedY0)
+                            continue;
+                        int rowOffset = r * cellsPerSide;
+                        for (int c = 0; c < cellsPerSide; c += stride) {
+                            short oid = owners[rowOffset + c];
+                            if (oid <= 0 || oid >= influenceStyles.size())
+                                continue;
+                            byte mask = blockBorderMask(inf, cellsPerSide, r, c, stride, oid);
+                            if (mask == 0)
+                                continue;
+                            int x0 = Math.round(sx((double) tile.minX() + (long) c * step));
+                            int x1 = Math.round(sx((double) tile.minX() + (long) (c + stride) * step));
+                            if (x1 <= mapLeft || x0 >= mapRight)
+                                continue;
+                            int clampedX0 = Math.max(mapLeft, x0);
+                            int clampedX1 = Math.min(mapRight, x1);
+                            if (clampedX1 <= clampedX0)
+                                continue;
+                            int bc = influenceStyles.get(oid).borderColor();
+                            if ((mask & AtlasInfluence.BORDER_N) != 0)
+                                g.fill(clampedX0, clampedY0, clampedX1, Math.min(clampedY1, clampedY0 + borderPx), bc);
+                            if ((mask & AtlasInfluence.BORDER_S) != 0)
+                                g.fill(clampedX0, Math.max(clampedY0, clampedY1 - borderPx), clampedX1, clampedY1, bc);
+                            if ((mask & AtlasInfluence.BORDER_W) != 0)
+                                g.fill(clampedX0, clampedY0, Math.min(clampedX1, clampedX0 + borderPx), clampedY1, bc);
+                            if ((mask & AtlasInfluence.BORDER_E) != 0)
+                                g.fill(Math.max(clampedX0, clampedX1 - borderPx), clampedY0, clampedX1, clampedY1, bc);
+                        }
+                    }
+                }
+            }
+        }
         var labels = new AtlasLabels();
         var visible =
                 sites.values()
@@ -453,6 +869,14 @@ final class AtlasScreen extends Screen {
         for (var site : visible) {
             int x = Math.round(sx(site.getInt("x"))), y = Math.round(sy(site.getInt("z")));
             labels.reserve(new AtlasLabels.Box(x - 12, y - 16, x + 12, y + 13));
+        }
+        boolean showPlayer = playerVisibleOnMap();
+        int playerScreenX = 0, playerScreenY = 0;
+        if (showPlayer) {
+            playerScreenX = Math.round(sx(minecraft.player.getX()));
+            playerScreenY = Math.round(sy(minecraft.player.getZ()));
+            labels.reserve(new AtlasLabels.Box(
+                    playerScreenX - 9, playerScreenY - 9, playerScreenX + 9, playerScreenY + 9));
         }
         for (var site : visible) {
             int x = Math.round(sx(site.getInt("x"))), y = Math.round(sy(site.getInt("z"))),
@@ -485,6 +909,10 @@ final class AtlasScreen extends Screen {
                     g.fill(x + 4, y - 15, x + 6, y - 12, color);
                 }
             }
+        }
+        if (showPlayer) {
+            double rad = Math.toRadians(minecraft.player.getYRot());
+            drawPlayerArrow(g, playerScreenX, playerScreenY, -Math.sin(rad), Math.cos(rad));
         }
         for (var site : visible) {
             boolean selected = site.getUUID("id").equals(selectedVillage);
@@ -542,6 +970,18 @@ final class AtlasScreen extends Screen {
             tip.add(com.millenairekingdoms.localization.PublicText.of("%s", hovered.getString("typeName")));
             tip.add(t(hovered.getBoolean("capital") ? "capital_marker" : "village_marker"));
             g.renderTooltip(font, tip, Optional.empty(), mx, my);
+        } else if (inside(mx, my) && playerVisibleOnMap()) {
+            int px = Math.round(sx(minecraft.player.getX()));
+            int py = Math.round(sy(minecraft.player.getZ()));
+            int dx = px - mx;
+            int dy = py - my;
+            if (dx * dx + dy * dy <= 100) {
+                var pos = minecraft.player.blockPosition();
+                g.renderTooltip(font, List.of(
+                        Component.literal(minecraft.player.getName().getString()),
+                        Component.literal("X: " + pos.getX() + ", Z: " + pos.getZ())),
+                        Optional.empty(), mx, my);
+            }
         }
     }
     @Override

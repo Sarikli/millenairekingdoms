@@ -29,6 +29,8 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.animal.horse.Mule;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -73,11 +75,17 @@ public final class MarchRuntime {
     public static final String BEARER_TAG = "mk_standard_bearer";
     public static final String LEADER_TAG = "mk_march_leader";
     private static final int SYNC_INTERVAL = 10;
-    private static final int LOOKAHEAD = 10;
-    private static final double CARAVAN_SPEED = 0.6, ARMY_SPEED = 0.7, FOLLOW_SPEED = 1.1;
+    private static final int LOOKAHEAD = 16;
+    /** MillVillager base speed is 0.55 (~2x vanilla), so these multipliers yield natural ~0.23-0.26 walking speeds. */
+    private static final double CARAVAN_SPEED = 0.42;
+    private static final double ARMY_SPEED = 0.48;
+    private static final double SOLDIER_CATCHUP_SPEED = 0.56;
+    private static final double MULE_BASE_SPEED = 0.23;
+    private static final double MULE_FOLLOW_SPEED = 1.0;
     private static final double MAX_FOLLOW_GAP = 32.0;
     /** Leads break (and would drop an item) past 10 blocks; re-tie only within this range, untie beyond it. */
     private static final double LEASH_RANGE = 7.0;
+    private static final int STUCK_THRESHOLD = 8;
     private static final RoadPlacer.RoadStyle WALK_STYLE = new RoadPlacer.RoadStyle(ModBlocks.PATH_GRAVEL.get(),
             ModBlocks.PATH_GRAVEL_SLAB.get(), Blocks.OAK_PLANKS, (SlabBlock) Blocks.OAK_SLAB);
 
@@ -89,6 +97,8 @@ public final class MarchRuntime {
         final int initial;
         UUID engagedWith;
         int lastStep = -1, stuck;
+        int navTargetIdx = -1;
+        double lastLeaderX = Double.NaN, lastLeaderZ = Double.NaN;
         Squad(UUID march, Kind kind, int initial) {
             this.march = march;
             this.kind = kind;
@@ -395,6 +405,10 @@ public final class MarchRuntime {
         mule.setChest(true);
         mule.goalSelector.removeAllGoals(g -> true);
         mule.targetSelector.removeAllGoals(g -> true);
+        mule.goalSelector.addGoal(0, new FloatGoal(mule));
+        var speedAttr = mule.getAttribute(Attributes.MOVEMENT_SPEED);
+        if (speedAttr != null)
+            speedAttr.setBaseValue(MULE_BASE_SPEED);
         mule.setSilent(true);
         return mule;
     }
@@ -436,6 +450,7 @@ public final class MarchRuntime {
         v.setNoAi(false);
         v.goalSelector.removeAllGoals(g -> true);
         v.targetSelector.removeAllGoals(g -> true);
+        v.goalSelector.addGoal(0, new FloatGoal(v));
         v.setSilent(true);
     }
 
@@ -506,13 +521,33 @@ public final class MarchRuntime {
                 return;
             }
         }
-        int targetIdx = Math.min(m.lastIndex(), m.stepIndex() + LOOKAHEAD);
-        Waypoint target = loadedToward(level, m, m.stepIndex(), targetIdx);
-        if (leader instanceof Mob mob && target != null) {
-            int y = RoadPlacer.findWalkableY(level, target.x(), target.z(), WALK_STYLE);
-            double speed = m.kind() == Kind.CARAVAN ? CARAVAN_SPEED : ARMY_SPEED;
-            if (!mob.getNavigation().moveTo(target.x() + 0.5, y, target.z() + 0.5, speed) || stuck(squad, m))
-                nudge(level, mob, m, squad);
+        if (leader instanceof Mob mob) {
+            boolean isStuck = stuck(squad, leader, m);
+            boolean needNewPath = mob.getNavigation().isDone() || squad.navTargetIdx < 0
+                    || squad.navTargetIdx <= m.stepIndex() + 4 || squad.navTargetIdx > m.lastIndex();
+            if (needNewPath || isStuck) {
+                double speed = m.kind() == Kind.CARAVAN ? CARAVAN_SPEED : ARMY_SPEED;
+                int targetIdx = Math.min(m.lastIndex(), m.stepIndex() + LOOKAHEAD);
+                int chosenIdx = loadedIndexToward(level, m, m.stepIndex(), targetIdx);
+                if (chosenIdx >= 0) {
+                    Waypoint target = m.route().get(chosenIdx);
+                    int y = RoadPlacer.findWalkableY(level, target.x(), target.z(), WALK_STYLE);
+                    boolean pathed = mob.getNavigation().moveTo(target.x() + 0.5, y, target.z() + 0.5, speed);
+                    if (pathed && !isStuck) {
+                        squad.navTargetIdx = chosenIdx;
+                    } else if (isStuck) {
+                        nudge(level, mob, m, squad);
+                        squad.navTargetIdx = -1;
+                    } else {
+                        // Try shorter intermediate targets before ever falling back to setPos.
+                        int fallbackIdx = tryIntermediateMove(level, mob, m, speed);
+                        squad.navTargetIdx = fallbackIdx;
+                    }
+                } else if (isStuck) {
+                    nudge(level, mob, m, squad);
+                    squad.navTargetIdx = -1;
+                }
+            }
         }
         for (int i = 1; i < alive.size(); i++) {
             Entity f = alive.get(i);
@@ -529,26 +564,58 @@ public final class MarchRuntime {
             }
             if (!loaded(level, slot.x(), slot.z()))
                 continue;
-            int y = RoadPlacer.findWalkableY(level, slot.x(), slot.z(), WALK_STYLE);
-            mob.getNavigation().moveTo(slot.x() + 0.5, y, slot.z() + 0.5, FOLLOW_SPEED);
+            double distToSlot = Math.hypot(f.getX() - (slot.x() + 0.5), f.getZ() - (slot.z() + 0.5));
+            if (distToSlot <= 1.6 && !mob.getNavigation().isDone())
+                continue;
+            if (mob.getNavigation().isDone() || distToSlot > 2.5) {
+                int y = RoadPlacer.findWalkableY(level, slot.x(), slot.z(), WALK_STYLE);
+                double followSpeed;
+                if (f instanceof Mule)
+                    followSpeed = distToSlot > 4.0 ? 1.15 : MULE_FOLLOW_SPEED;
+                else
+                    followSpeed = distToSlot > 4.5 ? SOLDIER_CATCHUP_SPEED : ARMY_SPEED;
+                mob.getNavigation().moveTo(slot.x() + 0.5, y, slot.z() + 0.5, followSpeed);
+            }
         }
         if (m.kind() == Kind.CARAVAN)
             leashTrain(level, squad);
     }
 
-    private static boolean stuck(Squad squad, March m) {
-        if (m.stepIndex() == squad.lastStep)
+    private static int tryIntermediateMove(ServerLevel level, Mob mob, March m, double speed) {
+        for (int offset : new int[] {4, 2}) {
+            int idx = Math.min(m.lastIndex(), m.stepIndex() + offset);
+            if (idx <= m.stepIndex())
+                continue;
+            int chosen = loadedIndexToward(level, m, m.stepIndex(), idx);
+            if (chosen < 0)
+                continue;
+            Waypoint w = m.route().get(chosen);
+            int y = RoadPlacer.findWalkableY(level, w.x(), w.z(), WALK_STYLE);
+            if (mob.getNavigation().moveTo(w.x() + 0.5, y, w.z() + 0.5, speed))
+                return chosen;
+        }
+        return -1;
+    }
+
+    private static boolean stuck(Squad squad, Entity leader, March m) {
+        double x = leader.getX();
+        double z = leader.getZ();
+        boolean movedLittle = !Double.isNaN(squad.lastLeaderX)
+                && Math.hypot(x - squad.lastLeaderX, z - squad.lastLeaderZ) < 0.25;
+        squad.lastLeaderX = x;
+        squad.lastLeaderZ = z;
+        if (m.stepIndex() == squad.lastStep && movedLittle)
             squad.stuck++;
         else {
             squad.stuck = 0;
             squad.lastStep = m.stepIndex();
         }
-        return squad.stuck >= 6;
+        return squad.stuck >= STUCK_THRESHOLD;
     }
 
     /** One smooth block along the road when navigation cannot find a path, or past an obstacle if stalled. */
     private static void nudge(ServerLevel level, Mob mob, March m, Squad squad) {
-        if (squad.stuck >= 6) {
+        if (squad.stuck >= STUCK_THRESHOLD) {
             int nextIdx = Math.min(m.lastIndex(), m.stepIndex() + 2);
             Waypoint dst = m.route().get(nextIdx);
             if (loaded(level, dst.x(), dst.z())) {
@@ -560,6 +627,8 @@ public final class MarchRuntime {
                 MarchSavedData.get(level).setDirty();
                 squad.stuck = 0;
                 squad.lastStep = nextIdx;
+                squad.lastLeaderX = dst.x() + 0.5;
+                squad.lastLeaderZ = dst.z() + 0.5;
                 return;
             }
         }
@@ -575,13 +644,13 @@ public final class MarchRuntime {
         mob.setPos(mob.getX() + dx / d * step, y, mob.getZ() + dz / d * step);
     }
 
-    private static Waypoint loadedToward(ServerLevel level, March m, int from, int to) {
+    private static int loadedIndexToward(ServerLevel level, March m, int from, int to) {
         for (int i = to; i > from; i--) {
             Waypoint w = m.route().get(i);
             if (loaded(level, w.x(), w.z()))
-                return w;
+                return i;
         }
-        return null;
+        return -1;
     }
 
     // ---------------------------------------------------------------- despawn

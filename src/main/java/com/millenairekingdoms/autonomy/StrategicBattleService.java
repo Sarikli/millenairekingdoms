@@ -267,11 +267,8 @@ public final class StrategicBattleService {
         if (order.warId() == null) {
             if (defender != null)
                 return "Independent target joined a kingdom before execution";
-            var capital = PoliticsService.village(level, data.kingdom(order.kingdom()).capital());
-            Integer relation = capital == null ? null : capital.getRelations().get(target.getId());
-            long radius = AutonomyService.joinRadius();
-            if (relation == null || relation > AutonomyConfig.current().warThreshold()
-                    || capital.getCenter().distSqr(target.getCenter()) > radius * radius)
+            if (!AutonomyService.isEligibleIndependentTarget(
+                    level, data, data.kingdom(order.kingdom()), target, AutonomyConfig.current()))
                 return "Independent target is no longer a nearby hostile village";
         }
         if (RaidOrderService.cooldownLeft(data, order.target(), AutonomyConfig.current()) > 0)

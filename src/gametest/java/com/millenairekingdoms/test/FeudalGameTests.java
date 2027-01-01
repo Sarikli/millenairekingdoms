@@ -463,6 +463,15 @@ public final class FeudalGameTests {
             h.assertTrue(restoredRep != null && restoredRep.remainingDeniers() == savedRepRemaining
                             && restoredRep.beneficiaryKingdomId().equals(suzerainId),
                     "ReparationObligation must reload identically from millenairekingdoms_feudal.dat");
+            UUID rtOrderId = UUID.randomUUID();
+            FeudalSavedData rtOut = new FeudalSavedData();
+            rtOut.putPendingExpeditionPayment(rtOrderId, kId, 37L);
+            FeudalSavedData rtIn = FeudalSavedData.load(
+                    rtOut.save(new CompoundTag(), level.registryAccess()), level.registryAccess());
+            var restoredPending = rtIn.pendingExpeditionPayment(rtOrderId);
+            h.assertTrue(restoredPending != null && restoredPending.kingdomId().equals(kId)
+                            && restoredPending.amountDeniers() == 37L,
+                    "PendingPoolReservation must round-trip identically through FeudalSavedData NBT");
             h.assertTrue(feudal.lastProcessedDay() == savedDay
                             && !LoyaltyService.stepDay(level, data, savedDay, cfg),
                     "Re-running stepDay on the already persisted day must be idempotent");
@@ -1766,6 +1775,157 @@ public final class FeudalGameTests {
             h.succeed();
         } finally {
             remove(level, cap, farForeign, rivalCap);
+        }
+    }
+
+    private static Village typedVillage(ServerLevel level, String typeId, String name, BlockPos origin,
+            int townHallPlanLevel, boolean loadChests) {
+        var plan = ModCultures.getAllBuildingPlans().values().stream()
+                .filter(p -> p.id().toString().equals("millenaire:byzantines/archives_a_0"))
+                .findFirst()
+                .orElseThrow();
+        var type = ModCultures.getVillageType(ResourceLocation.parse(typeId));
+        if (type == null)
+            throw new IllegalStateException("Missing village type: " + typeId);
+        Village v = new Village(VillageId.random(), type.culture(), type.id(), origin);
+        v.setVillageName(name);
+        BuildingInstance hall = new BuildingInstance(BuildingId.random(), plan.id(), origin, Rotation.NONE,
+                BuildingInstance.Status.COMPLETE, null, "a", townHallPlanLevel);
+        hall.resolveSpecialPoints(plan);
+        hall.initInventory();
+        v.addBuilding(hall);
+        if (loadChests) {
+            level.getChunkAt(origin);
+            for (BlockPos cp : hall.getInventory().getChestPositions()) {
+                level.getChunkAt(cp);
+                level.setBlock(cp, Blocks.CHEST.defaultBlockState(), 2);
+            }
+            v.setNoProjectsLeftUntil(Long.MAX_VALUE);
+            v.setActive(true);
+            hall.getInventory().loadChunks(level);
+        } else {
+            v.setActive(false);
+        }
+        VillageSavedData.get(level).getVillageManager().addVillage(v);
+        return v;
+    }
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void npcPersonalityDrivenLoyaltyReliefAndVassalManagement(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        BlockPos base = nextOrigin(false);
+        Village agriCap = typedVillage(level, "millenaire:norman/agricole", "AgriCap", base, 8, false);
+        Village agriM1 = typedVillage(level, "millenaire:byzantines/militaryvillage", "AgriMem1",
+                base.offset(800, 0, 0), 0, false);
+        Village agriM2 = typedVillage(level, "millenaire:byzantines/militaryvillage", "AgriMem2",
+                base.offset(950, 0, 0), 0, false);
+        Village agriVasCap = typedVillage(level, "millenaire:byzantines/militaryvillage", "AgriVasCap",
+                base.offset(1100, 0, 0), 3, false);
+        Village milCap = typedVillage(level, "millenaire:norman/militaire", "MilCap",
+                base.offset(2400, 0, 0), 8, false);
+        Village milMem = typedVillage(level, "millenaire:byzantines/militaryvillage", "MilMem",
+                base.offset(3200, 0, 0), 0, false);
+        Village milVasCap = typedVillage(level, "millenaire:norman/agricole", "MilVasCap",
+                base.offset(2500, 0, 0), 3, false);
+        try {
+            KingdomSavedData data = new KingdomSavedData();
+            FeudalSavedData feudal = new FeudalSavedData();
+            FeudalConfig.Settings cfg = FeudalConfig.current();
+            long day = 25L;
+            data.startDay(day, java.util.Map.of());
+
+            var agri = data.create("AgriRealm " + UUID.randomUUID().toString().substring(0, 6),
+                    agriCap.getId().uuid());
+            data.attach(agri.id(), agriM1.getId().uuid());
+            data.attach(agri.id(), agriM2.getId().uuid());
+            var agriVas = data.create("AgriVas " + UUID.randomUUID().toString().substring(0, 6),
+                    agriVasCap.getId().uuid());
+
+            // 1. AGRICULTURAL grants tax relief to BOTH restless declining villages (no artificial 1-village cap).
+            feudal.putVillageState(new VillageLoyaltyState(agriM1.getId().uuid(), agri.id(), 28, 0, -1L, day));
+            feudal.putVillageState(new VillageLoyaltyState(agriM2.getId().uuid(), agri.id(), 32, 0, -1L, day));
+            var rng = net.minecraft.util.RandomSource.create(42L);
+            for (int i = 0; i < 8; i++) {
+                FeudalDiplomacyService.manageNpcLoyalty(level, data, feudal, agri, day, rng, cfg);
+            }
+            h.assertTrue(feudal.villageState(agriM1.getId().uuid()).isTaxReliefActive(day)
+                            && feudal.villageState(agriM2.getId().uuid()).isTaxReliefActive(day),
+                    "AGRICULTURAL kingdom must be able to grant tax relief to multiple restless villages when budget allows");
+
+            // 2. Debt strictly blocks NPC tax relief.
+            feudal.putVillageState(new VillageLoyaltyState(agriM1.getId().uuid(), agri.id(), 18, 0, -1L, day));
+            feudal.addTreasuryDebt(agri.id(), 10L);
+            int debtActions = FeudalDiplomacyService.manageNpcLoyalty(
+                    level, data, feudal, agri, day, net.minecraft.util.RandomSource.create(1L), cfg);
+            h.assertTrue(debtActions == 0
+                            && !feudal.villageState(agriM1.getId().uuid()).isTaxReliefActive(day),
+                    "In-debt NPC kingdom must not grant tax relief");
+            feudal.clearTreasuryDebt(agri.id());
+
+            // 3. MILITARY ignores non-critical unrest (30) and ignores even critical unrest (15) while at war.
+            var mil = data.create("MilRealm " + UUID.randomUUID().toString().substring(0, 6),
+                    milCap.getId().uuid());
+            data.attach(mil.id(), milMem.getId().uuid());
+            var milVas = data.create("MilVas " + UUID.randomUUID().toString().substring(0, 6),
+                    milVasCap.getId().uuid());
+            feudal.putVillageState(new VillageLoyaltyState(milMem.getId().uuid(), mil.id(), 30, 0, -1L, day));
+            int milPeaceActions = 0;
+            var milRng = net.minecraft.util.RandomSource.create(7L);
+            for (int i = 0; i < 10; i++)
+                milPeaceActions += FeudalDiplomacyService.manageNpcLoyalty(level, data, feudal, mil, day, milRng, cfg);
+            h.assertTrue(milPeaceActions == 0,
+                    "MILITARY kingdom must ignore unrest above criticalUnrestThreshold");
+
+            feudal.putVillageState(new VillageLoyaltyState(milMem.getId().uuid(), mil.id(), 15, 0, -1L, day));
+            var war = data.declareWar(mil.id(), agri.id(), day * 24000L);
+            int milWarActions = 0;
+            for (int i = 0; i < 10; i++)
+                milWarActions += FeudalDiplomacyService.manageNpcLoyalty(level, data, feudal, mil, day, milRng, cfg);
+            h.assertTrue(milWarActions == 0,
+                    "MILITARY kingdom must not grant tax relief while at war");
+            data.peace(war.id(), KingdomSavedData.PEACE_REASON, 0);
+
+            // 4. AGRICULTURAL lowers tribute on a restless declining vassal.
+            feudal.putVassalContract(new VassalContract(agriVas.id(), agri.id(), 40, day, -1L, 30, true));
+            for (int i = 0; i < 12 && feudal.vassalContract(agriVas.id()).tributePercent() == 40; i++) {
+                FeudalDiplomacyService.manageNpcVassals(level, data, feudal, agri, day, rng, cfg);
+            }
+            h.assertTrue(feudal.vassalContract(agriVas.id()).tributePercent() < 40,
+                    "AGRICULTURAL suzerain must lower tribute on a restless declining vassal");
+
+            // 5. Critical vassal at tribute floor receives the worst unprofitable/restless nearer village (+15 loyalty).
+            feudal.putVillageState(new VillageLoyaltyState(agriM1.getId().uuid(), agri.id(), 30, 0, -1L, day));
+            feudal.putVillageState(new VillageLoyaltyState(agriM2.getId().uuid(), agri.id(), 15, 0, -1L, day));
+            feudal.putVassalContract(new VassalContract(agriVas.id(), agri.id(), 0, day, -1L, 18, true));
+            int beforeTransferLoyalty = feudal.vassalContract(agriVas.id()).loyalty();
+            for (int i = 0; i < 15 && agri.id().equals(data.owner(agriM2.getId().uuid())); i++) {
+                FeudalDiplomacyService.manageNpcVassals(level, data, feudal, agri, day, rng, cfg);
+            }
+            h.assertTrue(agriVas.id().equals(data.owner(agriM2.getId().uuid()))
+                            && agri.id().equals(data.owner(agriM1.getId().uuid()))
+                            && feudal.vassalContract(agriVas.id()).loyalty()
+                                    == Math.min(100, beforeTransferLoyalty + cfg.vassalTransferLoyaltyBonus()),
+                    "AGRICULTURAL suzerain must transfer worst nearby unprofitable/restless village to critical vassal at floor tribute");
+
+            // 6. MILITARY greedily raises tribute on very loyal vassal and refuses to lower tribute while in debt.
+            feudal.putVassalContract(new VassalContract(milVas.id(), mil.id(), 25, day, -1L, 90, false));
+            for (int i = 0; i < 30 && feudal.vassalContract(milVas.id()).tributePercent() == 25; i++) {
+                FeudalDiplomacyService.manageNpcVassals(level, data, feudal, mil, day, milRng, cfg);
+            }
+            h.assertTrue(feudal.vassalContract(milVas.id()).tributePercent() > 25,
+                    "MILITARY suzerain must opportunistically raise tribute on a very loyal vassal");
+
+            feudal.addTreasuryDebt(mil.id(), 50L);
+            feudal.putVassalContract(new VassalContract(milVas.id(), mil.id(), 35, day, -1L, 20, true));
+            int milDebtVassalActions = 0;
+            for (int i = 0; i < 15; i++)
+                milDebtVassalActions += FeudalDiplomacyService.manageNpcVassals(
+                        level, data, feudal, mil, day, milRng, cfg);
+            h.assertTrue(feudal.vassalContract(milVas.id()).tributePercent() == 35 && milDebtVassalActions == 0,
+                    "MILITARY suzerain in debt must refuse to lower vassal tribute");
+            h.succeed();
+        } finally {
+            remove(level, agriCap, agriM1, agriM2, agriVasCap, milCap, milMem, milVasCap);
         }
     }
 

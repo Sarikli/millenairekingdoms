@@ -204,6 +204,38 @@ public final class TreasuryService {
         return stored + pending - debt;
     }
 
+    /** Total genuinely earned pending tax and crown deliveries available when the capital chunk is unloaded. */
+    public static long pendingPool(ServerLevel level, KingdomSavedData data, UUID kingdomId) {
+        if (level == null || data == null || kingdomId == null)
+            return 0L;
+        long owed = data.owed(kingdomId);
+        long crown = FeudalConfig.current().enabled() ? FeudalSavedData.get(level).crownOwed(kingdomId) : 0L;
+        long sum = owed + crown;
+        return sum < 0L ? Long.MAX_VALUE : sum;
+    }
+
+    /** Atomically debits {@code amount} from owed tax first and then crownOwed without loading chunks. */
+    public static boolean debitPendingPool(ServerLevel level, KingdomSavedData data, UUID kingdomId, long amount) {
+        if (level == null || !level.getServer().isSameThread() || data == null || kingdomId == null || amount <= 0L)
+            return false;
+        if (pendingPool(level, data, kingdomId) < amount)
+            return false;
+        long fromOwed = Math.min(amount, data.owed(kingdomId));
+        if (fromOwed > 0L)
+            data.delivered(kingdomId, fromOwed);
+        long rem = amount - fromOwed;
+        if (rem > 0L)
+            FeudalSavedData.get(level).consumeCrownOwed(kingdomId, rem);
+        return true;
+    }
+
+    /** Refunds deniers back to the kingdom's undelivered treasury pool (delivered physically when capital loads). */
+    public static void creditPendingPool(ServerLevel level, KingdomSavedData data, UUID kingdomId, long amount) {
+        if (level == null || data == null || kingdomId == null || amount <= 0L)
+            return;
+        data.creditOwed(kingdomId, amount);
+    }
+
     public record DepositResult(long deposited, long debtCleared, long storedOrOwed) {}
 
     /** Scans the player's main inventory for loose Millenaire coins. */

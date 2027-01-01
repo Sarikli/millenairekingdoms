@@ -124,6 +124,48 @@ public final class KingdomScreens {
             view.put("requests", requests(level, data, focus));
         }
         view.put("raids", raids(level, data, focus));
+        var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+        long today = Math.max(0L, data.day());
+        feudalData.purgeExpiredWrits(today);
+        var activeWrit = feudalData.activeWritForPlayer(player.getUUID(), today);
+        if (activeWrit != null) {
+            CompoundTag wt = new CompoundTag();
+            wt.putUUID("id", activeWrit.id());
+            wt.putUUID("kingdomId", activeWrit.kingdomId());
+            Kingdom wk = data.kingdom(activeWrit.kingdomId());
+            wt.putString("kingdomName", wk == null ? "?" : wk.name());
+            wt.putUUID("targetId", activeWrit.targetVillageId());
+            Village tv = PoliticsService.village(level, activeWrit.targetVillageId());
+            wt.putString("targetName", tv == null ? "?" : PoliticsService.name(tv));
+            if (tv != null && tv.getCenter() != null) {
+                wt.putInt("targetX", tv.getCenter().getX());
+                wt.putInt("targetZ", tv.getCenter().getZ());
+            }
+            wt.putLong("expiresDay", activeWrit.expiresDay());
+            wt.putBoolean("atTarget",
+                    com.millenairekingdoms.politics.AnnexationService.isAtTarget(player, activeWrit));
+            view.put("annexWrit", wt);
+        }
+        if (!isRuler && data.npcGoverned(focus.id())) {
+            ListTag annexList = new ListTag();
+            for (var c : com.millenairekingdoms.politics.AnnexationService.petitionTargets(player, data, focus)) {
+                CompoundTag at = new CompoundTag();
+                at.putUUID("id", c.villageId());
+                at.putString("name", c.name());
+                at.putInt("distance", c.distance());
+                at.putInt("relation", c.relation());
+                at.putInt("defence", c.defence());
+                at.putInt("x", c.x());
+                at.putInt("z", c.z());
+                at.putBoolean("ready", c.ready());
+                if (!c.blockKey().isEmpty()) {
+                    at.putString("blockKey", c.blockKey());
+                    at.putString("blockFallback", c.blockFallback());
+                }
+                annexList.add(at);
+            }
+            view.put("annexTargets", annexList);
+        }
         return view;
     }
 

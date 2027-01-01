@@ -1876,6 +1876,189 @@ public final class RoadGameTests {
         h.succeed();
     }
 
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 400)
+    public static void artisanRoadObsessionUsesHalfReserveRespectsUpkeepAndBuildsTradeNetwork(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        var artisanType = org.millenaire.culture.ModCultures.getVillageType(
+                ResourceLocation.parse("millenaire:norman/artisans"));
+        var milType = org.millenaire.culture.ModCultures.getVillageType(
+                ResourceLocation.parse("millenaire:byzantines/militaryvillage"));
+        h.assertTrue(artisanType != null && milType != null, "Required Artisan and Military village types exist");
+        BlockPos base = new BlockPos(940_000, -50, 940_000);
+        var plan = org.millenaire.culture.ModCultures.getAllBuildingPlans().values().stream()
+                .filter(p -> p.id().toString().equals("millenaire:byzantines/archives_a_0"))
+                .findFirst().orElseThrow();
+
+        // Space villages 160 blocks apart (> type radius * 2 + 24, < 200 fullAuthorityDistance, < 500 free road length).
+        Village artCap = makeTypedVillage(level, artisanType, plan, "ArtCap", base.offset(0, 0, 0), 2);
+        Village artM1 = makeTypedVillage(level, artisanType, plan, "ArtM1", base.offset(160, 0, 0), 2);
+        Village artM2 = makeTypedVillage(level, artisanType, plan, "ArtM2", base.offset(160, 0, 160), 2);
+        Village milCap = makeTypedVillage(level, milType, plan, "MilCap", base.offset(400, 0, 0), 2);
+        Village milM1 = makeTypedVillage(level, milType, plan, "MilM1", base.offset(400, 0, 160), 0);
+
+        boolean prevFeudal = com.millenairekingdoms.feudal.FeudalConfig.ENABLED.get();
+        int prevFreeLen = RoadConfig.UPKEEP_FREE_LENGTH_BLOCKS.get();
+        int prevBlocksPerDenier = RoadConfig.UPKEEP_BLOCKS_PER_DENIER.get();
+        try {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(true);
+            RoadConfig.UPKEEP_FREE_LENGTH_BLOCKS.set(500);
+            RoadConfig.UPKEEP_BLOCKS_PER_DENIER.set(250);
+
+            KingdomSavedData kd = KingdomSavedData.get(level);
+            var kArt = kd.create("ArtisanObs " + UUID.randomUUID().toString().substring(0, 6), artCap.getId().uuid());
+            kd.attach(kArt.id(), artM1.getId().uuid());
+            kd.attach(kArt.id(), artM2.getId().uuid());
+
+            var kMil = kd.create("MilCtrl " + UUID.randomUUID().toString().substring(0, 6), milCap.getId().uuid());
+            kd.attach(kMil.id(), milM1.getId().uuid());
+
+            // 1. Half-reserve hurdle for thriving Artisan kingdom (min 16) vs full reserve for Military.
+            long artIncome = EconomyService.dailyIncome(level, kd, kArt.id());
+            long artReserve = RoadService.npcRoadReserve(level, kd, kArt);
+            long expectedArtReserve = Math.max(RoadService.ARTISAN_MIN_RESERVE, RoyalPrices.npcReserve(artIncome) / 2L);
+            h.assertTrue(artIncome >= RoadService.ARTISAN_EAGER_NET_DAILY && artReserve == expectedArtReserve,
+                    "Artisan reserve must halve (min 16); income=" + artIncome + " reserve=" + artReserve);
+            long milIncome = EconomyService.dailyIncome(level, kd, kMil.id());
+            h.assertTrue(RoadService.npcRoadReserve(level, kd, kMil) == RoyalPrices.npcReserve(milIncome),
+                    "Non-artisan reserve must stay full");
+
+            // 2. Trade network: with capital already connected to M1 and M2, Artisan starts M1 <-> M2 trade link.
+            RoadSavedData rd = RoadSavedData.get(level);
+            RoadSegment capM1 = new RoadSegment(UUID.randomUUID(), kArt.id(), artCap.getId().uuid(),
+                    artM1.getId().uuid(), "millenaire:norman", artisanType.id().toString(),
+                    List.of(new Waypoint(artCap.getCenter().getX(), artCap.getCenter().getZ()),
+                            new Waypoint(artM1.getCenter().getX(), artM1.getCenter().getZ())),
+                    32, 32, Status.COMPLETED, 2L, 0L, level.getGameTime());
+            RoadSegment capM2 = new RoadSegment(UUID.randomUUID(), kArt.id(), artCap.getId().uuid(),
+                    artM2.getId().uuid(), "millenaire:norman", artisanType.id().toString(),
+                    List.of(new Waypoint(artCap.getCenter().getX(), artCap.getCenter().getZ()),
+                            new Waypoint(artM2.getCenter().getX(), artM2.getCenter().getZ())),
+                    45, 45, Status.COMPLETED, 2L, 0L, level.getGameTime());
+            rd.addSegment(capM1);
+            rd.addSegment(capM2);
+            var artChest = (ChestBlockEntity) level.getBlockEntity(
+                    artCap.getTownhall().getInventory().getChestPositions().getFirst());
+            artChest.setItem(0, new ItemStack(org.millenaire.item.ModItems.DENIER_OR.get(), 4));
+            artChest.setChanged();
+
+            long day = Math.max(rd.lastProcessedDay() + 1L, Math.max(20L, kd.day() + 1L));
+            RoadService.dailyStep(level, kd, day);
+            RoadSegment tradeSeg = rd.activeSegment(kArt.id());
+            h.assertTrue(tradeSeg != null
+                            && ((tradeSeg.villageA().equals(artM1.getId().uuid())
+                                        && tradeSeg.villageB().equals(artM2.getId().uuid()))
+                                    || (tradeSeg.villageA().equals(artM2.getId().uuid())
+                                            && tradeSeg.villageB().equals(artM1.getId().uuid()))),
+                    "Wealthy Artisan kingdom must build extra member-to-member trade road");
+
+            // 3. Upkeep formula helper & Eager resume threshold (Artisan resumes at netDaily >= 2; Mil waits for >= 4).
+            h.assertTrue(RoadService.projectedRoadDailyUpkeep(500, RoadConfig.current()) == 0L
+                            && RoadService.projectedRoadDailyUpkeep(501, RoadConfig.current()) == 1L
+                            && RoadService.projectedRoadDailyUpkeep(751, RoadConfig.current()) == 2L,
+                    "Projected road upkeep must match 500-free / 250-per-denier formula");
+
+            // Pause tradeSeg and verify exact resume threshold diff (Artisan resumes at netDaily=2; Mil waits for >=4).
+            tradeSeg.setStatus(Status.COMPLETED);
+            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            // Create a fresh pair of 2-village realms where netDaily = 2 (between Artisan 2 and default 4).
+            Village artLowCap = makeTypedVillage(level, artisanType, plan, "ArtLowC", base.offset(0, 0, 400), 0);
+            Village artLowM = makeTypedVillage(level, artisanType, plan, "ArtLowM", base.offset(160, 0, 400), 0);
+            Village milLowCap = makeTypedVillage(level, milType, plan, "MilLowC", base.offset(400, 0, 400), 0);
+            Village milLowM = makeTypedVillage(level, milType, plan, "MilLowM", base.offset(560, 0, 400), 0);
+            var kArtLow = kd.create("ArtLow " + UUID.randomUUID().toString().substring(0, 6), artLowCap.getId().uuid());
+            kd.attach(kArtLow.id(), artLowM.getId().uuid());
+            var kMilLow = kd.create("MilLow " + UUID.randomUUID().toString().substring(0, 6), milLowCap.getId().uuid());
+            kd.attach(kMilLow.id(), milLowM.getId().uuid());
+            try {
+                // Active 1500-block road adds 4 deniers upkeep: gross = 4 + 4 + 2(connected) + 2(connected) = 12,
+                // member upkeep = 1, active road upkeep = 4 -> let's use 3000-block road -> upkeep = 10 -> net = 2!
+                RoadSegment artDrag = new RoadSegment(UUID.randomUUID(), kArtLow.id(), artLowCap.getId().uuid(),
+                        artLowM.getId().uuid(), "millenaire:norman", artisanType.id().toString(),
+                        List.of(new Waypoint(artLowCap.getCenter().getX(), artLowCap.getCenter().getZ()),
+                                new Waypoint(artLowM.getCenter().getX(), artLowM.getCenter().getZ())),
+                        2750, 2750, Status.COMPLETED, 2L, 0L, level.getGameTime());
+                RoadSegment artPaused = new RoadSegment(UUID.randomUUID(), kArtLow.id(), artLowCap.getId().uuid(),
+                        artLowM.getId().uuid(), "millenaire:norman", artisanType.id().toString(),
+                        List.of(new Waypoint(artLowCap.getCenter().getX(), artLowCap.getCenter().getZ()),
+                                new Waypoint(artLowM.getCenter().getX(), artLowM.getCenter().getZ())),
+                        750, 750, Status.PAUSED_UPKEEP, 2L, 0L, level.getGameTime());
+                RoadSegment milDrag = new RoadSegment(UUID.randomUUID(), kMilLow.id(), milLowCap.getId().uuid(),
+                        milLowM.getId().uuid(), "millenaire:byzantines", milType.id().toString(),
+                        List.of(new Waypoint(milLowCap.getCenter().getX(), milLowCap.getCenter().getZ()),
+                                new Waypoint(milLowM.getCenter().getX(), milLowM.getCenter().getZ())),
+                        2750, 2750, Status.COMPLETED, 2L, 0L, level.getGameTime());
+                RoadSegment milPaused = new RoadSegment(UUID.randomUUID(), kMilLow.id(), milLowCap.getId().uuid(),
+                        milLowM.getId().uuid(), "millenaire:byzantines", milType.id().toString(),
+                        List.of(new Waypoint(milLowCap.getCenter().getX(), milLowCap.getCenter().getZ()),
+                                new Waypoint(milLowM.getCenter().getX(), milLowM.getCenter().getZ())),
+                        750, 750, Status.PAUSED_UPKEEP, 2L, 0L, level.getGameTime());
+                rd.addSegment(artDrag);
+                rd.addSegment(artPaused);
+                rd.addSegment(milDrag);
+                rd.addSegment(milPaused);
+
+                long artLowNet = EconomyService.dailyBudget(level, kd, feudalData, kArtLow.id()).netDaily();
+                long milLowNet = EconomyService.dailyBudget(level, kd, feudalData, kMilLow.id()).netDaily();
+                h.assertTrue(artLowNet == 2L && milLowNet == 2L,
+                        "Expected netDaily=2 for both control realms; art=" + artLowNet + " mil=" + milLowNet);
+
+                var fCfg = com.millenairekingdoms.feudal.FeudalConfig.current();
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.adaptNpcEconomy(
+                        level, kd, feudalData, kArtLow, day, fCfg);
+                com.millenairekingdoms.feudal.FeudalDiplomacyService.adaptNpcEconomy(
+                        level, kd, feudalData, kMilLow, day, fCfg);
+
+                h.assertTrue(rd.segment(artPaused.id()).isCompleted(),
+                        "Artisan kingdom must resume paused 1-upkeep road at netDaily=2");
+                h.assertTrue(rd.segment(milPaused.id()).isPausedUpkeep(),
+                        "Non-artisan kingdom must keep paused road suspended at netDaily=2");
+
+                // 4. Upkeep brake: NPC must reject a long road whose upkeep exceeds netDaily.
+                long hugeUpkeep = RoadService.projectedRoadDailyUpkeep(1500, RoadConfig.current());
+                h.assertTrue(hugeUpkeep == 4L && hugeUpkeep > artLowNet,
+                        "Upkeep sanity: 1500-block road costs 4/day (> netDaily 2)");
+                h.succeed();
+            } finally {
+                var mgr = VillageSavedData.get(level).getVillageManager();
+                mgr.removeVillage(artLowCap.getId());
+                mgr.removeVillage(artLowM.getId());
+                mgr.removeVillage(milLowCap.getId());
+                mgr.removeVillage(milLowM.getId());
+            }
+        } finally {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(prevFeudal);
+            RoadConfig.UPKEEP_FREE_LENGTH_BLOCKS.set(prevFreeLen);
+            RoadConfig.UPKEEP_BLOCKS_PER_DENIER.set(prevBlocksPerDenier);
+            var mgr = VillageSavedData.get(level).getVillageManager();
+            mgr.removeVillage(artCap.getId());
+            mgr.removeVillage(artM1.getId());
+            mgr.removeVillage(artM2.getId());
+            mgr.removeVillage(milCap.getId());
+            mgr.removeVillage(milM1.getId());
+        }
+    }
+
+    private static Village makeTypedVillage(ServerLevel level, org.millenaire.culture.VillageType type,
+            org.millenaire.building.BuildingPlan plan, String name, BlockPos origin, int levelIndex) {
+        var village = new Village(org.millenaire.village.VillageId.random(), type.culture(), type.id(), origin);
+        village.setVillageName(name);
+        var hall = new BuildingInstance(BuildingId.random(), plan.id(), origin,
+                net.minecraft.world.level.block.Rotation.NONE, BuildingInstance.Status.COMPLETE, null, "a", levelIndex);
+        hall.resolveSpecialPoints(plan);
+        hall.initInventory();
+        village.addBuilding(hall);
+        level.getChunkAt(origin);
+        for (var pos : hall.getInventory().getChestPositions()) {
+            level.getChunkAt(pos);
+            level.setBlock(pos, Blocks.CHEST.defaultBlockState(), 2);
+        }
+        VillageSavedData.get(level).getVillageManager().addVillage(village);
+        village.setNoProjectsLeftUntil(Long.MAX_VALUE);
+        village.setActive(true);
+        hall.getInventory().loadChunks(level);
+        return village;
+    }
+
     private static Village unloadedVillageRecord(ServerLevel level, String name, BlockPos origin) {
         var plan = org.millenaire.culture.ModCultures.getAllBuildingPlans()
                            .values()

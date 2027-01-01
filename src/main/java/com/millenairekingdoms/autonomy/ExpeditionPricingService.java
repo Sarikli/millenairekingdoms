@@ -68,14 +68,21 @@ public final class ExpeditionPricingService {
                 spendable, reserve);
     }
 
-    /** Returns actual spendable treasury without loading chunks, or -1 if capital storage is unloaded/unavailable. */
+    /**
+     * Returns actual spendable treasury without loading chunks: stored coins when the capital is loaded,
+     * the earned pending tax pool (owed + crownOwed) when unloaded, 0 when in debt, or -1 if unavailable.
+     */
     public static long spendableTreasury(ServerLevel level, KingdomSavedData data, UUID kingdomId) {
         Kingdom k = data.kingdom(kingdomId);
-        if (k == null || k.fallen() || !TreasuryService.loaded(level, k))
+        if (k == null || k.fallen())
             return -1L;
         if (com.millenairekingdoms.feudal.FeudalConfig.current().enabled()
                 && com.millenairekingdoms.feudal.FeudalSavedData.get(level).treasuryDebt(kingdomId) > 0L)
             return 0L;
+        if (!TreasuryService.loaded(level, k)) {
+            long pending = TreasuryService.pendingPool(level, data, kingdomId);
+            return pending > 0L ? pending : -1L;
+        }
         try {
             new com.millenairekingdoms.economy.RoyalPaymentService(level).reconcileExpeditions(data);
             return TreasuryService.stored(level, k).value();

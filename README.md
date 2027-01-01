@@ -1,7 +1,7 @@
 # Millénaire Kingdoms
 
-> **1.3.0 - Feudalism & Diplomacy.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.3.0) · [changelog](CHANGELOG.md) · [developer guide](docs/DEVELOPER_GUIDE.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
-> Introduces multi-front wars and per-source conquest raids, distance-based administrative authority, village loyalty and cultural integration, chain village rebellions and total imperial collapse, unified vassal kingdoms with adjustable `0..50%` tribute and physical tribute caravans, domino vassal uprisings, defensive pacts, a multi-war 4-option peace terms table, split **Rulership -> Feudal** / **Diplomacy** / **Military** screens, diagonal dual-color Atlas vassal markers, and the Royal Road overlap fix.
+> **1.3.1 - Living Atlas, AI Autonomy & Annexation Writs.** [Release](https://github.com/Sarikli/millenairekingdoms/releases/tag/1.3.1) · [changelog](CHANGELOG.md) · [developer guide](docs/DEVELOPER_GUIDE.md) · [current architecture](docs/ARCHITECTURE.md) · [contributing](CONTRIBUTING.md).
+> Adds chunk-free parchment terrain, directional player tracking, and natural-border influence zones to the Political Atlas, unloaded-capital expedition treasury pools, Rise & Fall loyalty and vassal AI, independent-village conquest pressure with fear-shelter and culture-aware joining, Artisan road-network obsession, 11th-century non-ruler Annexation Writs, and smoother road worker and march walking.
 
 A medieval kingdom layer for [Millénaire](https://millenaire.org) villages: NPC kingdoms with their own capitals,
 player rulers, diplomacy, war and peace, conquest through native raids and persistent unattended strategic engagements, daily taxes paid into a capital
@@ -13,13 +13,13 @@ Addon generation hooks use original building plans to complete natural capitals;
 
 | | |
 |---|---|
-| Stable version | 1.3.0 - Feudalism & Diplomacy |
+| Stable version | 1.3.1 - Living Atlas, AI Autonomy & Annexation Writs |
 | Minecraft | 1.21.1 |
 | Loader | NeoForge 21.1.259 |
 | Required dependency | Millénaire 9.1.1 |
 | Java | 21 |
 | Mod ID | `millenairekingdoms` |
-| Network protocol | 13 (matching 1.3.0 client and server required) |
+| Network protocol | 13 (matching 1.3.1 client and server recommended) |
 | Languages | All 26 original Millénaire locales; new translations are AI/machine-assisted drafts pending native review |
 
 See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.md), [developer guide](docs/DEVELOPER_GUIDE.md), and [architecture guide](docs/ARCHITECTURE.md).
@@ -29,7 +29,7 @@ See the [release notes](releases/1.2.5/RELEASE_NOTES.md), [changelog](CHANGELOG.
 - **Kingdom screen.** Press **K** (rebindable under Controls → Key Binds → Millénaire Kingdoms) or run `/kingdom`.
   Five main tabs: My Kingdom, Military, Diplomacy, Treasury and Rulership. Open **Construction**, **Shipping**, **Roads**, and **Feudal** using the buttons inside Rulership; click Rulership or press Esc to return. Greyed-out buttons explain why they are disabled,
   and every action is checked again on the server.
-- **Chronicles and political atlas.** Open History/Tarihçe at the kingdom screen's bottom-left. Read kingdom/world events, search fallen archives, filter dates/types and locate known historical places on a separate full-screen political atlas. All settlements of one kingdom share a persistent color/name; native village icons, capital crowns, zoom/pan and information connect to village/kingdom history. Ocean scanning and territorial polygon rendering are removed. Old founding dates stay unknown; original NPC work and real financial/cargo rules remain.
+- **Chronicles and political atlas.** Open History/Tarihçe at the kingdom screen's bottom-left. Read kingdom/world events, search fallen archives, filter dates/types and locate known historical places on a separate full-screen political atlas. All settlements of one kingdom share a persistent color/name; native village icons, capital crowns, zoom/pan and information connect to village/kingdom history. The Atlas displays chunk-free parchment terrain sampled directly from biome noise (no fog of war), a directional player marker with hover tooltip, and natural-border influence zones that merge smoothly within each kingdom. Old founding dates stay unknown; original NPC work and real financial/cargo rules remain.
 - **Player rulership.** Claim an unruled kingdom at its capital with a combined Millénaire reputation of 160000 or more.
   Requesting war from an NPC leader requires 32796 reputation; political decisions need 8192 (existing saved rulers below 160000 retain their titles). A kingdom has at most one ruler, and a player rules at most one kingdom.
 - **Conquest & selectable raid mode.** Active regions use original native raids; unloaded NPC regions (or player orders set to **Automatic**) can resolve a persistent opposed-dice engagement using actual native military records. Player conquest orders default to **By Player** (waiting at the target for live combat) and can be toggled to **Automatic** in the Military tab. An independent village falls
@@ -62,7 +62,7 @@ Existing per-world configuration values remain in effect until edited. Configura
 
 ## Installation
 
-Download **[millenairekingdoms-1.3.0.jar](https://github.com/Sarikli/millenairekingdoms/releases/download/1.3.0/millenairekingdoms-1.3.0.jar)** and install it alongside the original **Millénaire 9.1.1** with the versions above. Use the same addon/dependency versions on the server and all clients, removing older addon copies. See the [current player guide](docs/1.2.0_USER_GUIDE.md). Keep a whole-world pre-upgrade backup. Network protocol 13 requires matching 1.3.0 clients and servers. Existing native/political/financial formats remain supported; the feudalism store uses format 1 and ignores obsolete regional fief tags on load.
+Download **[millenairekingdoms-1.3.1.jar](https://github.com/Sarikli/millenairekingdoms/releases/download/1.3.1/millenairekingdoms-1.3.1.jar)** and install it alongside the original **Millénaire 9.1.1** with the versions above. Use the same addon/dependency versions on the server and all clients, removing older addon copies. See the [current player guide](docs/1.2.0_USER_GUIDE.md). Keep a whole-world pre-upgrade backup. Network protocol 13 recommends matching 1.3.1 clients and servers. Existing native/political/financial formats remain supported; the feudalism store uses format 1 and ignores obsolete regional fief tags on load.
 
 On a dedicated server, the same two JARs must be installed on the server and on every client, because the kingdom
 screen is drawn on the client.

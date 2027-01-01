@@ -556,6 +556,76 @@ final class KingdomFeudalTabs {
                     b -> screen.send(KingdomActionPayload.of("REFUSE", request)),
                     request != null, t("select_application"));
             ry += 22;
+        } else if (screen.view.contains("annexWrit", Tag.TAG_COMPOUND)) {
+            CompoundTag wt = screen.view.getCompound("annexWrit");
+            ry = screen.line(rx, ry,
+                    Component.translatableWithFallback("millenairekingdoms.gui.annex.title", "Annexation writ"),
+                    rw, TITLE);
+            ry = screen.wrapped(rx, ry,
+                    Component.translatableWithFallback("millenairekingdoms.gui.annex.active_line",
+                            "%s -> %s (%s, %s), day %s",
+                            wt.getString("kingdomName"), wt.getString("targetName"),
+                            wt.getInt("targetX"), wt.getInt("targetZ"), wt.getLong("expiresDay")),
+                    rw, TEXT, 2);
+            int halfW = (rw - 2) / 2;
+            boolean atTarget = wt.getBoolean("atTarget");
+            screen.button(rx, ry, halfW,
+                    Component.translatableWithFallback("millenairekingdoms.gui.annex.deliver", "Deliver writ"),
+                    b -> screen.send(KingdomActionPayload.of("DELIVER_ANNEX_WRIT")),
+                    atTarget,
+                    atTarget ? null : Component.translatableWithFallback(
+                            "millenairekingdoms.annex.error.stand_near_target",
+                            "Travel within %s blocks of %s to deliver the writ.",
+                            64, wt.getString("targetName")));
+            screen.button(rx + halfW + 2, ry, rw - halfW - 2,
+                    Component.translatableWithFallback("millenairekingdoms.gui.annex.cancel", "Cancel writ"),
+                    b -> screen.send(KingdomActionPayload.of("CANCEL_ANNEX_WRIT")),
+                    true, null);
+            ry += 22;
+        } else {
+            ListTag annexTargets = screen.view.getList("annexTargets", Tag.TAG_COMPOUND);
+            if (!annexTargets.isEmpty()) {
+                screen.text(rx, ry,
+                        Component.translatableWithFallback("millenairekingdoms.gui.annex.title", "Annexation writ"),
+                        TITLE, rw);
+                ry += 11;
+                var annexList = screen.list(rx, ry, rw, 44);
+                CompoundTag selAnnex = findById(annexTargets, "id", screen.selectedAnnexTarget);
+                if (selAnnex == null) {
+                    selAnnex = annexTargets.getCompound(0);
+                    screen.selectedAnnexTarget = selAnnex.getUUID("id");
+                }
+                for (Tag raw : annexTargets) {
+                    CompoundTag at = (CompoundTag) raw;
+                    UUID aId = at.getUUID("id");
+                    boolean ready = at.getBoolean("ready");
+                    annexList.add(
+                            Component.translatableWithFallback("millenairekingdoms.gui.annex.target_btn",
+                                    "Village: %s (rel %s, %sm)",
+                                    at.getString("name"), at.getInt("relation"), at.getInt("distance")),
+                            ready ? GOOD : TEXT,
+                            aId.equals(screen.selectedAnnexTarget),
+                            () -> {
+                                screen.selectedAnnexTarget = aId;
+                                screen.rebuild();
+                            });
+                }
+                ry += 46;
+                UUID selAnnexId = selAnnex.getUUID("id");
+                boolean ready = selAnnex.getBoolean("ready");
+                Component hint = ready ? null : Component.translatableWithFallback(
+                        selAnnex.getString("blockKey"), selAnnex.getString("blockFallback"));
+                screen.button(rx, ry, rw,
+                        Component.translatableWithFallback("millenairekingdoms.gui.annex.request",
+                                "Request annexation writ"),
+                        b -> screen.send(KingdomActionPayload.of("REQUEST_ANNEX_WRIT", selAnnexId)),
+                        ready, hint);
+                ry += 19;
+                if (!ready && hint != null) {
+                    ry = screen.wrapped(rx, ry, hint, rw, BAD, 2);
+                }
+                ry += 4;
+            }
         }
         KingdomCoreTabs.nearbyVillage(screen, rx, ry, rw);
     }

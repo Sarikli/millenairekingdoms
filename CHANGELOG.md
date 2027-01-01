@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.1 - 2027-01-02 - Living Atlas, AI Autonomy & Annexation Writs
+
+- **Political Atlas Terrain, Player Marker & Influence Zones (`AtlasTerrain`, `AtlasInfluence`, `AtlasScreen`, `AtlasViews`, `ChronicleViews`, `ChronicleRequestPayload`):**
+  - Added chunk-free `BiomeSource.getNoiseBiome` parchment terrain (`16` blocks/cell, fixed `96x96` tile cache, 128-tile LRU cache, no fog of war), a directional player arrow with hover tooltip, and natural-border influence zones (oceans impassable, rivers and mountains costly, `480` capital / `410` member / `210` independent budget, same-kingdom additive core merging with 2-pass interior pocket closing).
+- **Unloaded-Capital Expedition Treasury Pool (`KingdomSavedData`, `FeudalSavedData`, `TreasuryService`, `ExpeditionPricingService`, `RaidOrderService`):**
+  - Kingdoms whose capitals are in unloaded chunks can now pay expedition fees from their persisted pending treasury pool (`owed` + `crownOwed`) using NBT-persisted reservations. Royal Roads still require a loaded capital treasury chest.
+- **Rise & Fall Internal Loyalty & Vassal AI (`FeudalDiplomacyService`):**
+  - NPC kingdoms actively manage low-loyalty villages (tax relief bounded by debt, daily budget, wartime, and ethos) and unstable vassals (tribute cuts, max 1 geographical village transfer per day, opportunistic tribute hikes) while still allowing overextended or bankrupt realms to fragment.
+- **Independent Village Pressure, Fear-Shelter & Artisan Road Obsession (`AutonomyConfig`, `AutonomyService`, `StrategicBattleService`, `PoliticsService`, `RoadService`):**
+  - Raised independent conquest pressure (`900`-block border-village reach, personality-based relation thresholds, peacetime budget brake) and lowered `MILITARY` inter-kingdom war threshold to `-50` (indebted NPCs skip war declarations).
+  - Added culture-aware peaceful joining (`+40` same / `+60` foreign; `1.5x` / `0.6x` chance) and fear-shelter (`+15` same / `+30` foreign when threatened by a ready neighbor, excluding player-owned villages).
+  - Prioritized `ARTISAN` kingdoms for road building with half reserve, strict upkeep guards, and extra member and vassal/suzerain trade links.
+- **11th-Century Annexation Writs (`AnnexationService`, `FeudalSavedData`, `KingdomCommands`, `KingdomActions`, `KingdomScreens`, `KingdomScreen`, `KingdomFeudalTabs`):**
+  - Non-ruler players with `WAR_REQUEST_REPUTATION` can request a 5-day royal annexation writ at an NPC capital (via `/kingdom annex request|deliver|cancel|status` or **Diplomacy -> Villages & Inbox**) and deliver it to an independent village for three outcomes: bloodless surrender (`SURRENDERED`), flight to a stronger friendly rival kingdom (`SHELTERED`), or defiance triggering a conquest raid (`DEFIED_RAID_ORDERED`).
+- **Natural Road Worker & March Walking (`MarchRuntime`, `RoadRuntime`):**
+  - Replaced jerky repath resets and positional sliding with smooth continuous `PathNavigation`, natural walking speeds, `FloatGoal` water handling, and grounded frontier builders (while preserving combat charge speed).
+- **Localization & Compatibility:**
+  - Added 36 annexation keys across all 26 locales (`1834` keys/locale; `en_us` and `tr_tr` native), keeping `KingdomNetwork.VERSION = "13"` and unmodified `millenaire-9.1.1.jar`.
+
 ## 1.3.0 - 2026-12-21 - Feudalism & Diplomacy
 
 - **Multi-Front Wars & Per-Source Multi-Raid Orders (`KingdomSavedData`, `RaidOrderService`, `DiplomacyService`, `AutonomyService`):**

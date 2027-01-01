@@ -912,6 +912,16 @@ public final class KingdomSavedData extends SavedData {
         owed.put(kingdomId, owed(kingdomId) - amount);
         publishLedger(state.ledger.withOwed(owed));
     }
+    /** Credits refunded deniers back to a living kingdom's undelivered treasury balance. */
+    public void creditOwed(UUID kingdomId, long amount) {
+        check(amount > 0, "Credit amount must be positive.");
+        Kingdom k = kingdom(kingdomId);
+        if (k == null || k.fallen())
+            return;
+        var owed = new HashMap<>(state.ledger.owed);
+        owed.merge(kingdomId, amount, Math::addExact);
+        publishLedger(state.ledger.withOwed(owed));
+    }
 
     public boolean peaceOffered(UUID warId) {
         return state.ledger.peaceOffers.contains(warId);

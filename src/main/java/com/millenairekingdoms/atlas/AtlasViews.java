@@ -34,6 +34,10 @@ public final class AtlasViews {
             view.put("info", info(player, id, known, request.cursor().orElse(null)));
             return view;
         }
+        if (request.mode().equals("TERRAIN")) {
+            view.put("terrain", AtlasTerrain.sample(level, request.search()));
+            return view;
+        }
         if (!request.mode().equals("ATLAS"))
             throw new IllegalArgumentException("Invalid atlas request");
         var sites = VillageSavedData.get(level)

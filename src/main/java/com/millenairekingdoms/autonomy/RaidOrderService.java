@@ -66,6 +66,7 @@ public final class RaidOrderService {
     public static int process(ServerLevel level) {
         var data = KingdomSavedData.get(level);
         new RoyalPaymentService(level).reconcileExpeditions(data);
+        reconcilePendingExpeditionPayments(level, data);
         if (data.orders().isEmpty())
             return 0;
         Settings s = AutonomyConfig.current();
@@ -337,13 +338,30 @@ public final class RaidOrderService {
                 "Insufficient treasury: expedition costs %s, but only %s is spendable.",
                 EconomyService.format(quote.cost()), EconomyService.format(quote.spendableTreasury()));
         UUID orderId = UUID.randomUUID();
+        boolean capitalLoaded = com.millenairekingdoms.economy.TreasuryService.loaded(level, kingdom);
         var payments = new RoyalPaymentService(level);
-        try {
-            payments.payPlayer(player, orderId, Purpose.EXPEDITION, orderId, quote.cost());
-        } catch (IllegalStateException | IllegalArgumentException unavailable) {
-            throw new KingdomException("millenairekingdoms.raid.payment_failed",
-                    "Could not pay expedition fee (%s): %s.", EconomyService.format(quote.cost()),
-                    unavailable.getMessage());
+        if (quote.cost() > 0) {
+            if (capitalLoaded) {
+                try {
+                    payments.payPlayer(player, orderId, Purpose.EXPEDITION, orderId, quote.cost());
+                } catch (IllegalStateException | IllegalArgumentException unavailable) {
+                    throw new KingdomException("millenairekingdoms.raid.payment_failed",
+                            "Could not pay expedition fee (%s): %s.", EconomyService.format(quote.cost()),
+                            unavailable.getMessage());
+                }
+            } else {
+                if (!com.millenairekingdoms.economy.TreasuryService.debitPendingPool(
+                        level, data, kingdom.id(), quote.cost())) {
+                    throw new KingdomException("millenairekingdoms.raid.insufficient_funds",
+                            "Insufficient treasury: expedition costs %s, but only %s is spendable.",
+                            EconomyService.format(quote.cost()),
+                            EconomyService.format(
+                                    com.millenairekingdoms.economy.TreasuryService.pendingPool(
+                                            level, data, kingdom.id())));
+                }
+                com.millenairekingdoms.feudal.FeudalSavedData.get(level)
+                        .putPendingExpeditionPayment(orderId, kingdom.id(), quote.cost());
+            }
         }
         long now = level.getGameTime();
         RaidOrder order;
@@ -355,7 +373,15 @@ public final class RaidOrderService {
                 order = data.order(order.id());
             }
         } catch (RuntimeException addFailed) {
-            payments.refundPlayer(player, orderId);
+            if (quote.cost() > 0) {
+                if (capitalLoaded) {
+                    payments.refundPlayer(player, orderId);
+                } else {
+                    com.millenairekingdoms.feudal.FeudalSavedData.get(level).removePendingExpeditionPayment(orderId);
+                    com.millenairekingdoms.economy.TreasuryService.creditPendingPool(
+                            level, data, kingdom.id(), quote.cost());
+                }
+            }
             throw addFailed;
         }
         Attempt attempt = attempt(level, data, order, AutonomyConfig.current());
@@ -381,19 +407,41 @@ public final class RaidOrderService {
             if (feudalData.isVillageRaidOnCooldown(sourceId, Math.max(0L, data.day())))
                 throw new IllegalStateException("Source village is recovering from a recent raid defeat");
         }
+        Kingdom k = data.kingdom(kingdomId);
+        if (k == null || k.fallen())
+            throw new IllegalStateException("Kingdom is missing or fallen");
         Village target = PoliticsService.village(level, targetId);
         Village source = PoliticsService.village(level, sourceId);
         var quote = ExpeditionPricingService.quote(level, data, kingdomId, source, target, true);
         if (!quote.npcCanAfford())
             throw new IllegalStateException("NPC treasury does not cover expedition cost plus reserve");
         UUID orderId = UUID.randomUUID();
+        boolean capitalLoaded = com.millenairekingdoms.economy.TreasuryService.loaded(level, k);
         var payments = new RoyalPaymentService(level);
-        payments.payNpc(kingdomId, orderId, Purpose.EXPEDITION, orderId, quote.cost());
+        if (quote.cost() > 0) {
+            if (capitalLoaded) {
+                payments.payNpc(kingdomId, orderId, Purpose.EXPEDITION, orderId, quote.cost());
+            } else {
+                if (!com.millenairekingdoms.economy.TreasuryService.debitPendingPool(
+                        level, data, kingdomId, quote.cost()))
+                    throw new IllegalStateException("Pending treasury pool cannot cover expedition cost");
+                com.millenairekingdoms.feudal.FeudalSavedData.get(level)
+                        .putPendingExpeditionPayment(orderId, kingdomId, quote.cost());
+            }
+        }
         try {
             return data.addOrder(orderId, kingdomId, targetId, sourceId, null, level.getGameTime(), dueGameTime,
                     expiresGameTime, quote.cost(), quote.strength());
         } catch (RuntimeException addFailed) {
-            payments.refundNpc(kingdomId, orderId);
+            if (quote.cost() > 0) {
+                if (capitalLoaded) {
+                    payments.refundNpc(kingdomId, orderId);
+                } else {
+                    com.millenairekingdoms.feudal.FeudalSavedData.get(level).removePendingExpeditionPayment(orderId);
+                    com.millenairekingdoms.economy.TreasuryService.creditPendingPool(
+                            level, data, kingdomId, quote.cost());
+                }
+            }
             throw addFailed;
         }
     }
@@ -593,6 +641,9 @@ public final class RaidOrderService {
     static void acknowledgeOrderPayment(ServerLevel level, KingdomSavedData data, RaidOrder order) {
         if (order.quotedCost() <= 0)
             return;
+        if (com.millenairekingdoms.feudal.FeudalSavedData.get(level).removePendingExpeditionPayment(order.id())
+                != null)
+            return;
         Kingdom k = data.kingdom(order.kingdom());
         if (k == null)
             return;
@@ -603,6 +654,13 @@ public final class RaidOrderService {
     static void refundOrder(ServerLevel level, KingdomSavedData data, RaidOrder order) {
         if (order.quotedCost() <= 0)
             return;
+        var pendingRes = com.millenairekingdoms.feudal.FeudalSavedData.get(level)
+                .removePendingExpeditionPayment(order.id());
+        if (pendingRes != null) {
+            com.millenairekingdoms.economy.TreasuryService.creditPendingPool(
+                    level, data, pendingRes.kingdomId(), pendingRes.amountDeniers());
+            return;
+        }
         Kingdom k = data.kingdom(order.kingdom());
         if (k == null)
             return;
@@ -612,6 +670,28 @@ public final class RaidOrderService {
         } catch (RuntimeException deferred) {
             LOGGER.warn("[Kingdoms] Deferred refund for retired expedition {} ({}): {}", order.id(),
                     order.quotedCost(), deferred.getMessage());
+        }
+    }
+
+    private static void reconcilePendingExpeditionPayments(ServerLevel level, KingdomSavedData data) {
+        var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+        for (var res : feudalData.allPendingExpeditionPayments()) {
+            if (data.order(res.orderId()) != null)
+                continue;
+            boolean launched = data.activeRaids().stream().anyMatch(r -> r.id().equals(res.orderId()))
+                    || data.receipt(res.orderId()) != null;
+            if (!launched) {
+                try {
+                    var op = new StrategicBattleStore(level).read(res.orderId());
+                    launched = op != null && op.status() != StrategicBattleStore.Status.ABORTED;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            feudalData.removePendingExpeditionPayment(res.orderId());
+            if (!launched) {
+                com.millenairekingdoms.economy.TreasuryService.creditPendingPool(
+                        level, data, res.kingdomId(), res.amountDeniers());
+            }
         }
     }
 

@@ -55,6 +55,7 @@ public final class KingdomScreen extends Screen {
     UUID selectedFeudalVillage;
     UUID selectedVassal, selectedTransferVillage;
     UUID selectedProposal, selectedPeaceWar, selectedCededVillage;
+    UUID selectedAnnexTarget;
     String vassalName = "";
     boolean confirmVassalRelease, confirmPactBreak;
     int peaceTermIndex = 0;

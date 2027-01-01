@@ -35,18 +35,33 @@ public final class AutonomyGameTests {
         var capital = village(h, 1, 1, "Join capital");
         var v = village(h, 5, 5, "Join village");
         var second = village(h, 1, 5, "Join rival");
+        var normanType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:norman/agricole"));
+        var foreign = normanType != null ? village(h, 5, 5, "Join foreign", normanType) : null;
         try {
             var d = new KingdomSavedData();
             var k = kingdom(d, capital);
             var l = kingdom(d, second);
             var level = h.getLevel();
-            relation(capital, v, 49);
+            // Same culture (byzantines): requires 40 normally.
+            relation(capital, v, 39);
             relation(second, v, 20);
             h.assertTrue(AutonomyService.decideJoin(level, d, v, yes()) == JoinDecision.NONE && d.owner(id(v)) == null,
-                    "1. Relation 49 is not enough");
-            relation(capital, v, 50);
+                    "1. Same-culture relation 39 is not enough");
+            relation(capital, v, 40);
             double chance = AutonomyService.joinChance(level, d, k, v);
             h.assertTrue(chance > 0 && chance < 1, "Joining is a measured chance, never certain: " + chance);
+            if (foreign != null) {
+                relation(capital, foreign, 59);
+                h.assertTrue(AutonomyService.joinTarget(level, d, foreign) == null,
+                        "Foreign-culture relation 59 is not enough");
+                relation(capital, foreign, 60);
+                h.assertTrue(k.equals(AutonomyService.joinTarget(level, d, foreign)),
+                        "Foreign-culture joins at relation 60");
+                double foreignChance = AutonomyService.joinChance(level, d, k, foreign);
+                h.assertTrue(chance > foreignChance,
+                        "Same-culture joinChance (" + chance + ") must exceed foreign (" + foreignChance + ")");
+            }
             h.assertTrue(AutonomyService.decideJoin(level, d, v, no()) == JoinDecision.NONE && d.owner(id(v)) == null,
                     "A failed roll changes nothing");
             var before = millenaire(h);
@@ -55,7 +70,7 @@ public final class AutonomyGameTests {
             var townhall = v.getTownhall().getId();
             h.assertTrue(AutonomyService.decideJoin(level, d, v, yes()) == JoinDecision.JOINED
                             && k.id().equals(d.owner(id(v))),
-                    "1. Joins at 50");
+                    "1. Same-culture joins at 40");
             h.assertTrue(before.equals(millenaire(h)) && v.getOwnerUUID() == null && culture.equals(v.getCultureId())
                             && name.equals(v.getVillageName()) && townhall.equals(v.getTownhall().getId()),
                     "20. Joining changes no Millénaire data (owner, culture, buildings, chief)");
@@ -78,7 +93,7 @@ public final class AutonomyGameTests {
             remove(h, near, far);
             h.succeed();
         } finally {
-            remove(h, capital, v, second);
+            remove(h, capital, v, second, foreign);
         }
     }
 
@@ -105,7 +120,7 @@ public final class AutonomyGameTests {
             h.assertTrue(AutonomyService.decideJoin(level, d, npc, yes()) == JoinDecision.APPLIED
                             && d.owner(id(npc)) == null && d.joinRequest(id(npc)).fromNpcVillage(),
                     "3. A ruled kingdom does not expand on its own: the village applies");
-            relation(capital, npc, 40);
+            relation(capital, npc, 39);
             h.assertTrue(Stage5Support.run(rex, "kingdom accept " + id(npc)) == 0 && d.joinRequest(id(npc)) == null
                             && d.owner(id(npc)) == null,
                     "An application whose village no longer wants to join is withdrawn");
@@ -136,6 +151,9 @@ public final class AutonomyGameTests {
         var a = village(h, 1, 1, "War A6");
         var b = village(h, 5, 5, "War B6");
         var c = village(h, 1, 5, "War C6");
+        var generalType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:norman/grosbourg"));
+        var nonMil = generalType != null ? village(h, 3, 3, "War Gen6", generalType) : null;
         try {
             var level = h.getLevel();
             var d = new KingdomSavedData();
@@ -143,13 +161,28 @@ public final class AutonomyGameTests {
             var kb = kingdom(d, b);
             var kc = kingdom(d, c);
             var raider = raider(a);
-            relation(a, b, -69);
+            // ka uses raidingType() which maps to MILITARY (-50 threshold when config default is -70).
+            relation(a, b, -49);
             relation(a, c, 0);
             relation(b, c, 0);
-            h.assertTrue(AutonomyService.warTarget(level, d, ka, 0, ON) == null, "4. -69 is above the threshold");
-            relation(a, b, -70);
-            h.assertTrue(
-                    kb.equals(AutonomyService.warTarget(level, d, ka, 0, ON)), "4. -70 makes the kingdom a candidate");
+            h.assertTrue(AutonomyService.warTarget(level, d, ka, 0, ON) == null,
+                    "4. MILITARY: -49 is above the -50 threshold");
+            relation(a, b, -50);
+            h.assertTrue(kb.equals(AutonomyService.warTarget(level, d, ka, 0, ON)),
+                    "4. MILITARY: -50 makes the kingdom a candidate");
+            if (nonMil != null) {
+                var kn = kingdom(d, nonMil);
+                raider(nonMil);
+                relation(nonMil, b, -69);
+                relation(nonMil, a, 0);
+                relation(nonMil, c, 0);
+                h.assertTrue(AutonomyService.warTarget(level, d, kn, 0, ON) == null,
+                        "4. Non-military (GENERAL): -69 is above the -70 threshold");
+                relation(nonMil, b, -70);
+                h.assertTrue(kb.equals(AutonomyService.warTarget(level, d, kn, 0, ON)),
+                        "4. Non-military (GENERAL): -70 makes the kingdom a candidate");
+                relation(nonMil, b, 0);
+            }
             double chance = AutonomyService.declareChance(level, d, ka, kb, ON);
             h.assertTrue(chance > 0 && chance < 1, "Declaration is probabilistic: " + chance);
             h.assertTrue(AutonomyService.decideWar(level, d, ka, 0, no(), ON) == null && d.activeWar(ka.id()) == null,
@@ -201,7 +234,7 @@ public final class AutonomyGameTests {
             h.assertTrue(again.status() == WarStatus.ACTIVE, "Operators can still declare any war");
             h.succeed();
         } finally {
-            remove(h, a, b, c);
+            remove(h, a, b, c, nonMil);
         }
     }
 
@@ -824,6 +857,307 @@ public final class AutonomyGameTests {
             h.succeed();
         } finally {
             villages.forEach(v -> remove(h, v));
+        }
+    }
+
+    // ---------------------------------------------------------------- personality pressure & fear shelter
+
+    @GameTest(templateNamespace = NS, template = "empty", timeoutTicks = 200)
+    public static void independentConquestPressureAndFearShelter(GameTestHelper h) throws Exception {
+        var milType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:byzantines/militaryvillage"));
+        var genType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:norman/grosbourg"));
+        var agriType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:norman/agricole"));
+        var milCap = village(h, 1, 1, "Press Mil", milType);
+        var genCap = village(h, 5, 1, "Press Gen", genType);
+        var agriCap = village(h, 1, 5, "Press Agri", agriType);
+        var freeSameNorman = village(h, 5, 5, "Press Free Norm", agriType);
+        var freeForeign = village(h, 3, 3, "Press Free Byz", milType);
+        var ownedFree = village(h, 3, 1, "Press Owned", agriType);
+        // Far independent beyond joinRadius of agriCap, with a border member of milCap within 900 blocks.
+        int radius = AutonomyService.joinRadius();
+        var borderAnchorPos = h.absolutePos(new net.minecraft.core.BlockPos(1, 1, 1)).offset(radius + 300, 0, 0);
+        var farFreePos = borderAnchorPos.offset(600, 0, 0);
+        var borderMember = new Village(org.millenaire.village.VillageId.random(), milType.culture(), milType.id(),
+                borderAnchorPos);
+        borderMember.setVillageName("Press Border");
+        var borderTh = new org.millenaire.building.BuildingInstance(
+                org.millenaire.building.BuildingId.random(), milType.id(), borderAnchorPos,
+                net.minecraft.world.level.block.Rotation.NONE,
+                org.millenaire.building.BuildingInstance.Status.COMPLETE, null, "a", 2);
+        borderMember.addBuilding(borderTh);
+        var farFree = new Village(org.millenaire.village.VillageId.random(), agriType.culture(), agriType.id(),
+                farFreePos);
+        farFree.setVillageName("Press FarFree");
+        var farTh = new org.millenaire.building.BuildingInstance(
+                org.millenaire.building.BuildingId.random(), agriType.id(), farFreePos,
+                net.minecraft.world.level.block.Rotation.NONE,
+                org.millenaire.building.BuildingInstance.Status.COMPLETE, null, "a", 2);
+        farFree.addBuilding(farTh);
+        var mgr = org.millenaire.village.VillageSavedData.get(h.getLevel()).getVillageManager();
+        mgr.addVillage(borderMember);
+        mgr.addVillage(farFree);
+
+        boolean prevFeudal = com.millenairekingdoms.feudal.FeudalConfig.ENABLED.get();
+        try {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(true);
+            var level = h.getLevel();
+            var d = new KingdomSavedData();
+            var kMil = kingdom(d, milCap);
+            var kGen = kingdom(d, genCap);
+            var kAgri = kingdom(d, agriCap);
+            d.attach(kMil.id(), id(borderMember));
+            ownedFree.setOwner(UUID.randomUUID(), "PlayerOwner");
+            Stage5Support.chest(h, milCap).setItem(
+                    0, new net.minecraft.world.item.ItemStack(org.millenaire.item.ModItems.DENIER_OR.get(), 2));
+
+            // 1. Personality-based independent conquest thresholds (without relation -> treated as 0).
+            h.assertTrue(AutonomyService.isEligibleIndependentTarget(level, d, kMil, freeSameNorman, ON),
+                    "MILITARY targets null-relation (0) independent village");
+            relation(milCap, freeSameNorman, 15);
+            h.assertTrue(AutonomyService.isEligibleIndependentTarget(level, d, kMil, freeSameNorman, ON),
+                    "MILITARY targets independent village at relation +15");
+            relation(milCap, freeSameNorman, 16);
+            h.assertTrue(!AutonomyService.isEligibleIndependentTarget(level, d, kMil, freeSameNorman, ON),
+                    "MILITARY does not target independent village at relation +16");
+
+            relation(genCap, freeSameNorman, 0);
+            h.assertTrue(AutonomyService.isEligibleIndependentTarget(level, d, kGen, freeSameNorman, ON),
+                    "GENERAL targets same-culture independent village at relation 0");
+            relation(genCap, freeSameNorman, 1);
+            h.assertTrue(!AutonomyService.isEligibleIndependentTarget(level, d, kGen, freeSameNorman, ON),
+                    "GENERAL does not target same-culture independent village at relation +1");
+            relation(genCap, freeForeign, 10);
+            h.assertTrue(AutonomyService.isEligibleIndependentTarget(level, d, kGen, freeForeign, ON),
+                    "GENERAL targets foreign-culture independent village at relation +10");
+            relation(genCap, freeForeign, 11);
+            h.assertTrue(!AutonomyService.isEligibleIndependentTarget(level, d, kGen, freeForeign, ON),
+                    "GENERAL does not target foreign-culture independent village at relation +11");
+
+            relation(agriCap, freeSameNorman, -19);
+            h.assertTrue(!AutonomyService.isEligibleIndependentTarget(level, d, kAgri, freeSameNorman, ON),
+                    "AGRICULTURAL does not target independent village at relation -19");
+            relation(agriCap, freeSameNorman, -20);
+            h.assertTrue(AutonomyService.isEligibleIndependentTarget(level, d, kAgri, freeSameNorman, ON),
+                    "AGRICULTURAL targets independent village at relation -20");
+
+            // Player-owned independent villages remain protected.
+            relation(milCap, ownedFree, -100);
+            h.assertTrue(!AutonomyService.hostileIndependents(level, d, kMil, ON).contains(id(ownedFree)),
+                    "Player-owned independent villages remain excluded from NPC conquest");
+
+            // 2. Border reach: farFree is beyond joinRadius of milCap, but within 900 blocks of borderMember.
+            relation(milCap, farFree, 0);
+            h.assertTrue(AutonomyService.isEligibleIndependentTarget(level, d, kMil, farFree, ON),
+                    "Independent village within 900 blocks of a border member is eligible");
+
+            // 3. Budget brake: treasury debt blocks peacetime independent conquest.
+            raider(milCap);
+            var feudalData = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+            feudalData.addTreasuryDebt(kMil.id(), 50L);
+            relation(milCap, freeSameNorman, 0);
+            h.assertTrue(AutonomyService.decideCampaign(level, d, kMil, Math.max(0, d.day()), yes(), ON) == null,
+                    "Debt blocks peacetime independent conquest");
+            feudalData.reduceTreasuryDebt(kMil.id(), 50L);
+
+            // 4. Culture-aware fear-shelter joining:
+            // Foreign culture (Norman agriCap vs Byzantine freeForeign): safe requires 60, threatened requires 30.
+            relation(agriCap, freeForeign, 30);
+            relation(milCap, freeForeign, 25);
+            relation(genCap, freeForeign, 15);
+            h.assertTrue(AutonomyService.requiredJoinRelation(level, d, kAgri, freeForeign)
+                            == AutonomyService.FOREIGN_CULTURE_JOIN_RELATION,
+                    "Unthreatened foreign independent requires 60");
+            h.assertTrue(AutonomyService.joinTarget(level, d, freeForeign) == null,
+                    "Unthreatened foreign independent village at +30 does not join");
+            relation(milCap, freeForeign, 0);
+            h.assertTrue(AutonomyService.requiredJoinRelation(level, d, kAgri, freeForeign)
+                            == AutonomyService.FEAR_SHELTER_FOREIGN_CULTURE_JOIN_RELATION,
+                    "Threatened foreign independent lowers join requirement to 30");
+            h.assertTrue(kAgri.equals(AutonomyService.joinTarget(level, d, freeForeign)),
+                    "Threatened foreign independent seeks shelter with friendly kingdom at +30");
+            relation(agriCap, freeForeign, 29);
+            h.assertTrue(AutonomyService.joinTarget(level, d, freeForeign) == null,
+                    "Threatened foreign independent at +29 does not join");
+
+            // Same culture (Norman agriCap vs Norman freeSameNorman): safe requires 40, threatened requires 15.
+            relation(agriCap, freeSameNorman, 15);
+            relation(milCap, freeSameNorman, 40);
+            relation(genCap, freeSameNorman, 10);
+            h.assertTrue(AutonomyService.requiredJoinRelation(level, d, kAgri, freeSameNorman)
+                            == AutonomyService.SAME_CULTURE_JOIN_RELATION,
+                    "Unthreatened same-culture independent requires 40");
+            h.assertTrue(AutonomyService.joinTarget(level, d, freeSameNorman) == null,
+                    "Unthreatened same-culture independent at +15 does not join");
+            relation(milCap, freeSameNorman, 0);
+            h.assertTrue(AutonomyService.requiredJoinRelation(level, d, kAgri, freeSameNorman)
+                            == AutonomyService.FEAR_SHELTER_SAME_CULTURE_JOIN_RELATION,
+                    "Threatened same-culture independent lowers join requirement to 15");
+            h.assertTrue(kAgri.equals(AutonomyService.joinTarget(level, d, freeSameNorman)),
+                    "Threatened same-culture independent seeks shelter with friendly kingdom at +15");
+
+            // Player-owned village still never joins even when threatened.
+            relation(agriCap, ownedFree, 25);
+            h.assertTrue(AutonomyService.joinTarget(level, d, ownedFree) == null,
+                    "Player-owned village never fear-shelters automatically");
+            h.succeed();
+        } finally {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(prevFeudal);
+            remove(h, milCap, genCap, agriCap, freeSameNorman, freeForeign, ownedFree, borderMember, farFree);
+        }
+    }
+
+    // ---------------------------------------------------------------- annexation writ (11th-century envoy)
+
+    @GameTest(templateNamespace = NS, template = "empty", batch = "annex_writ", timeoutTicks = 200)
+    public static void nonRulerAnnexationWritCoversSurrenderShelterDefianceAndRestart(GameTestHelper h)
+            throws Exception {
+        var milType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:byzantines/militaryvillage"));
+        var agriType = org.millenaire.culture.ModCultures.getVillageType(
+                net.minecraft.resources.ResourceLocation.parse("millenaire:norman/agricole"));
+        var milCap = village(h, 1, 1, "Annex Mil", milType);
+        var agriCap = village(h, 5, 1, "Annex Agri", agriType);
+        var rivalCap = village(h, 1, 5, "Annex Rival", agriType);
+        var free1 = village(h, 3, 3, "Annex Surrender", agriType);
+        var free2 = village(h, 5, 5, "Annex Shelter", agriType);
+        var free3 = village(h, 3, 5, "Annex Defy", agriType);
+        var ownedFree = village(h, 3, 1, "Annex Owned", agriType);
+        boolean prevFeudal = com.millenairekingdoms.feudal.FeudalConfig.ENABLED.get();
+        var level = h.getLevel();
+        var d = KingdomSavedData.get(level);
+        var feudal = com.millenairekingdoms.feudal.FeudalSavedData.get(level);
+        try {
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(true);
+            var kMil = kingdom(d, milCap);
+            var kAgri = kingdom(d, agriCap);
+            var kRival = kingdom(d, rivalCap);
+            ownedFree.setOwner(UUID.randomUUID(), "LocalOwner");
+            Stage5Support.chest(h, milCap).setItem(
+                    0, new net.minecraft.world.item.ItemStack(org.millenaire.item.ModItems.DENIER_OR.get(), 4));
+            Stage5Support.chest(h, agriCap).setItem(
+                    0, new net.minecraft.world.item.ItemStack(org.millenaire.item.ModItems.DENIER_OR.get(), 4));
+            for (int i = 0; i < 6; i++)
+                raider(milCap);
+            raider(agriCap);
+            defender(rivalCap);
+            defender(rivalCap);
+            defender(rivalCap);
+            defender(rivalCap);
+            defender(rivalCap);
+            defender(rivalCap);
+            defender(free1);
+            defender(free2);
+            defender(free3);
+            defender(free3);
+            defender(free3);
+
+            var envoy = Stage5Support.player(h, "Envoy", milCap);
+            int minRep = com.millenairekingdoms.politics.PoliticsService.WAR_REQUEST_REPUTATION;
+            // 1. Low reputation rejected.
+            rejected(h, () -> com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(envoy, id(free1)));
+
+            Stage5Support.reputation(h, milCap, envoy.getUUID(), minRep);
+            Stage5Support.reputation(h, agriCap, envoy.getUUID(), minRep);
+            // 2. Player-owned village rejected.
+            rejected(h, () -> com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(
+                    envoy, id(ownedFree)));
+
+            // 3. Personality refusal: AGRICULTURAL refuses neutral (0) independent village.
+            envoy.setPos(agriCap.getCenter().getX() + 0.5, agriCap.getCenter().getY(),
+                    agriCap.getCenter().getZ() + 0.5);
+            relation(agriCap, free1, 0);
+            rejected(h, () -> com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(envoy, id(free1)));
+
+            // 4. MILITARY grants writ against neutral independent village + GUI view & cancel check.
+            envoy.setPos(milCap.getCenter().getX() + 0.5, milCap.getCenter().getY(),
+                    milCap.getCenter().getZ() + 0.5);
+            relation(milCap, free1, 0);
+            var preView = com.millenairekingdoms.gui.KingdomScreens.build(envoy);
+            h.assertTrue(!preView.getList("annexTargets", net.minecraft.nbt.Tag.TAG_COMPOUND).isEmpty(),
+                    "KingdomScreens must expose annexTargets for non-ruler envoy");
+            var writCancel = com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(envoy, id(free1));
+            h.assertTrue(writCancel != null && feudal.activeWritForPlayer(envoy.getUUID(), Math.max(0L, d.day())) != null,
+                    "MILITARY leader grants annexation writ");
+            // NBT round-trip check.
+            var savedTag = feudal.save(new net.minecraft.nbt.CompoundTag(), level.registryAccess());
+            var reloadedFeudal = com.millenairekingdoms.feudal.FeudalSavedData.load(savedTag, level.registryAccess());
+            h.assertTrue(reloadedFeudal.activeWritForPlayer(envoy.getUUID(), Math.max(0L, d.day())) != null,
+                    "AnnexationWrit survives FeudalSavedData NBT round-trip");
+            // Cancel clears active writ.
+            com.millenairekingdoms.politics.AnnexationService.cancelAnnexationWrit(envoy);
+            h.assertTrue(feudal.activeWritForPlayer(envoy.getUUID(), Math.max(0L, d.day())) == null,
+                    "Cancelled writ is removed");
+
+            // 5. Outcome SURRENDERED (strong army, roll=0.0): attaches with conquered loyalty (45) and +256 rep.
+            var w1 = com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(envoy, id(free1));
+            var farView = com.millenairekingdoms.gui.KingdomScreens.build(envoy).getCompound("annexWrit");
+            h.assertTrue(farView.hasUUID("id") && farView.getUUID("id").equals(w1.id()),
+                    "KingdomScreens exposes active annexWrit");
+            envoy.setPos(free1.getCenter().getX() + 0.5, free1.getCenter().getY(), free1.getCenter().getZ() + 0.5);
+            int repBeforeSurrender = milCap.getCombinedReputation(level, envoy.getUUID());
+            var res1 = com.millenairekingdoms.politics.AnnexationService.deliverAnnexationWrit(envoy, yes());
+            h.assertTrue(res1.outcome() == com.millenairekingdoms.politics.AnnexationService.Outcome.SURRENDERED
+                            && kMil.id().equals(d.owner(id(free1))),
+                    "Strong summons yields bloodless surrender: " + res1.outcome());
+            var loyaltyState = feudal.villageState(id(free1));
+            h.assertTrue(loyaltyState != null
+                            && loyaltyState.loyalty()
+                                    == com.millenairekingdoms.feudal.FeudalConfig.current().conqueredInitialLoyalty(),
+                    "Surrendered village starts with conqueredInitialLoyalty (45)");
+            h.assertTrue(milCap.getCombinedReputation(level, envoy.getUUID())
+                            == repBeforeSurrender
+                                    + com.millenairekingdoms.politics.AnnexationService.SURRENDER_REPUTATION_REWARD,
+                    "Envoy receives +256 reputation reward on surrender");
+
+            // 6. Outcome SHELTERED (no surrender roll=0.0 after making rival strong & friendly, free2 defends better):
+            // Make free2 strong enough to avoid surrender (<3x), give kRival relation 30 (same culture) and strong defence.
+            for (int i = 0; i < 10; i++)
+                defender(free2);
+            relation(milCap, free2, 0);
+            relation(rivalCap, free2, 30);
+            relation(milCap, rivalCap, 0);
+            for (int i = 0; i < 15; i++)
+                defender(rivalCap);
+            envoy.setPos(milCap.getCenter().getX() + 0.5, milCap.getCenter().getY(), milCap.getCenter().getZ() + 0.5);
+            com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(envoy, id(free2));
+            envoy.setPos(free2.getCenter().getX() + 0.5, free2.getCenter().getY(), free2.getCenter().getZ() + 0.5);
+            var res2 = com.millenairekingdoms.politics.AnnexationService.deliverAnnexationWrit(envoy, yes());
+            h.assertTrue(res2.outcome() == com.millenairekingdoms.politics.AnnexationService.Outcome.SHELTERED
+                            && kRival.id().equals(d.owner(id(free2))),
+                    "Panicked village seeks shelter with rival kingdom: " + res2.outcome());
+            h.assertTrue(milCap.getRelation(rivalCap.getId())
+                            == com.millenairekingdoms.politics.AnnexationService.SHELTER_RIVAL_RELATION_PENALTY,
+                    "Rival shelter strains capital relations by -15");
+
+            // 7. Outcome DEFIED_RAID_ORDERED (roll=0.999 skips surrender & shelter -> -40 relation, real raid order, +96 rep).
+            relation(milCap, free3, 0);
+            envoy.setPos(milCap.getCenter().getX() + 0.5, milCap.getCenter().getY(), milCap.getCenter().getZ() + 0.5);
+            com.millenairekingdoms.politics.AnnexationService.requestAnnexationWrit(envoy, id(free3));
+            envoy.setPos(free3.getCenter().getX() + 0.5, free3.getCenter().getY(), free3.getCenter().getZ() + 0.5);
+            int repBeforeDefy = milCap.getCombinedReputation(level, envoy.getUUID());
+            var res3 = com.millenairekingdoms.politics.AnnexationService.deliverAnnexationWrit(envoy, no());
+            h.assertTrue(res3.outcome() == com.millenairekingdoms.politics.AnnexationService.Outcome.DEFIED_RAID_ORDERED
+                            && res3.order() != null && d.order(res3.order().id()) != null,
+                    "Defied writ triggers a real conquest raid order: " + res3.outcome());
+            h.assertTrue(milCap.getRelation(free3.getId())
+                            == com.millenairekingdoms.politics.AnnexationService.REFUSAL_RELATION_PENALTY,
+                    "Defied writ drops relation by -40");
+            h.assertTrue(milCap.getCombinedReputation(level, envoy.getUUID())
+                            == repBeforeDefy
+                                    + com.millenairekingdoms.politics.AnnexationService.RAID_LAUNCH_REPUTATION_REWARD,
+                    "Envoy receives +96 reputation on defiant raid launch");
+            if (res3.order() != null)
+                d.removeOrder(res3.order().id());
+            com.millenairekingdoms.gui.KingdomScreens.forget(envoy.getUUID());
+            h.succeed();
+        } finally {
+            for (var w : feudal.allAnnexationWrits())
+                feudal.removeAnnexationWrit(w.id());
+            com.millenairekingdoms.feudal.FeudalConfig.ENABLED.set(prevFeudal);
+            remove(h, milCap, agriCap, rivalCap, free1, free2, free3, ownedFree);
         }
     }
 

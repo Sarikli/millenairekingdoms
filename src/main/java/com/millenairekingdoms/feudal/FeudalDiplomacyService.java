@@ -887,6 +887,8 @@ public final class FeudalDiplomacyService {
         for (Kingdom k : realms) {
             if (data.npcGoverned(k.id())) {
                 actions += adaptNpcEconomy(level, data, feudalData, k, day, cfg);
+                actions += manageNpcLoyalty(level, data, feudalData, k, day, random, cfg);
+                actions += manageNpcVassals(level, data, feudalData, k, day, random, cfg);
             }
             if (!data.npcGoverned(k.id()) || data.activeWar(k.id()) != null)
                 continue;
@@ -934,7 +936,7 @@ public final class FeudalDiplomacyService {
         return actions;
     }
 
-    private static int adaptNpcEconomy(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
+    public static int adaptNpcEconomy(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
             Kingdom k, long day, FeudalConfig.Settings cfg) {
         int actions = 0;
         EconomyService.DailyBudget budget = EconomyService.dailyBudget(level, data, feudalData, k.id());
@@ -1023,27 +1025,273 @@ public final class FeudalDiplomacyService {
                     } catch (RuntimeException ignored) {}
                 }
             }
-        } else if (debt == 0L && budget.netDaily() >= 4L && roadData != null) {
-            // Recovered: resume at most one paused road segment if upkeep fits comfortably within half the surplus.
-            long maxResumeUpkeep = budget.netDaily() / 2L;
-            int step = Math.max(1, roadCfg.upkeepBlocksPerDenier());
-            var paused = roadData.segmentsForKingdom(k.id()).stream()
-                    .filter(seg -> seg.isPausedUpkeep()
-                            && k.id().equals(data.owner(seg.villageA()))
-                            && k.id().equals(data.owner(seg.villageB())))
-                    .sorted(Comparator.comparingInt(com.millenairekingdoms.roads.RoadSavedData.RoadSegment::totalBlocks))
-                    .toList();
-            for (var seg : paused) {
-                int excess = seg.totalBlocks() - roadCfg.upkeepFreeLengthBlocks();
-                long projectedUpkeep = excess <= 0 ? 0L : (long) (excess + step - 1) / step;
-                if (projectedUpkeep <= maxResumeUpkeep) {
-                    try {
-                        com.millenairekingdoms.roads.RoadService.setRoadMaintenancePaused(
-                                level, data, k.id(), seg.id(), false);
-                        actions++;
-                    } catch (RuntimeException ignored) {}
-                    break;
+        } else if (debt == 0L && roadData != null) {
+            boolean artisan = KingdomPersonality.forCapital(level, k).category()
+                    == KingdomPersonality.Category.ARTISAN;
+            long minResumeNet = artisan ? com.millenairekingdoms.roads.RoadService.ARTISAN_RESUME_NET_DAILY : 4L;
+            if (budget.netDaily() >= minResumeNet) {
+                // Recovered: resume at most one paused road segment if upkeep fits within the surplus allowance.
+                long maxResumeUpkeep = artisan ? Math.max(1L, budget.netDaily() - 1L) : budget.netDaily() / 2L;
+                int step = Math.max(1, roadCfg.upkeepBlocksPerDenier());
+                var paused = roadData.segmentsForKingdom(k.id()).stream()
+                        .filter(seg -> seg.isPausedUpkeep()
+                                && k.id().equals(data.owner(seg.villageA()))
+                                && k.id().equals(data.owner(seg.villageB())))
+                        .sorted(Comparator.comparingInt(
+                                com.millenairekingdoms.roads.RoadSavedData.RoadSegment::totalBlocks))
+                        .toList();
+                for (var seg : paused) {
+                    int excess = seg.totalBlocks() - roadCfg.upkeepFreeLengthBlocks();
+                    long projectedUpkeep = excess <= 0 ? 0L : (long) (excess + step - 1) / step;
+                    if (projectedUpkeep <= maxResumeUpkeep) {
+                        try {
+                            com.millenairekingdoms.roads.RoadService.setRoadMaintenancePaused(
+                                    level, data, k.id(), seg.id(), false);
+                            actions++;
+                        } catch (RuntimeException ignored) {}
+                        break;
+                    }
                 }
+            }
+        }
+        return actions;
+    }
+
+    /**
+     * Personality-driven internal loyalty management without an artificial village quota.
+     * Bounded strictly by real treasury debt, daily budget surplus, wartime distraction, and kingdom ethos.
+     */
+    public static int manageNpcLoyalty(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
+            Kingdom k, long day, RandomSource random, FeudalConfig.Settings cfg) {
+        if (level == null || data == null || feudalData == null || k == null || cfg == null || !cfg.enabled())
+            return 0;
+        if (k.fallen() || !k.active() || !data.npcGoverned(k.id()))
+            return 0;
+        if (feudalData.treasuryDebt(k.id()) > 0L)
+            return 0;
+        EconomyService.DailyBudget budget = EconomyService.dailyBudget(level, data, feudalData, k.id());
+        if (budget.netDaily() < 0L)
+            return 0;
+
+        boolean atWar = data.hasActiveWar(k.id());
+        KingdomPersonality.Category ethos = KingdomPersonality.forCapital(level, k).category();
+        int threshold;
+        double chance;
+        long minNetNormal;
+        long minNetCritical;
+        switch (ethos) {
+            case RELIGIOUS, AGRICULTURAL, ARTISAN -> {
+                threshold = atWar ? cfg.criticalUnrestThreshold() : cfg.unrestThreshold();
+                chance = 0.75;
+                minNetNormal = 0L;
+                minNetCritical = -2L;
+            }
+            case MILITARY -> {
+                if (atWar)
+                    return 0;
+                threshold = cfg.criticalUnrestThreshold();
+                chance = 0.25;
+                minNetNormal = 2L;
+                minNetCritical = 2L;
+            }
+            default -> {
+                if (atWar)
+                    return 0;
+                threshold = Math.max(cfg.criticalUnrestThreshold(),
+                        (cfg.unrestThreshold() + cfg.criticalUnrestThreshold()) / 2);
+                chance = 0.55;
+                minNetNormal = 0L;
+                minNetCritical = 0L;
+            }
+        }
+
+        record Candidate(UUID villageId, int loyalty) {}
+        List<Candidate> candidates = new ArrayList<>();
+        for (UUID memberId : data.members(k.id())) {
+            if (memberId.equals(k.capital()))
+                continue;
+            VillageLoyaltyState state = LoyaltyService.effectiveState(data, feudalData, k.id(), memberId, cfg);
+            if (state.isTaxReliefActive(day) || state.loyalty() >= threshold)
+                continue;
+            var bd = LoyaltyService.breakdown(level, data, feudalData, k.id(), memberId, day, cfg);
+            if (bd.netDailyDelta() >= 0)
+                continue;
+            candidates.add(new Candidate(memberId, state.loyalty()));
+        }
+        candidates.sort(Comparator.comparingInt(Candidate::loyalty).thenComparing(Candidate::villageId));
+
+        long availableNet = budget.netDaily();
+        int actions = 0;
+        for (Candidate c : candidates) {
+            long villageTax = EconomyService.memberDailyIncome(level, data, feudalData, k.id(), c.villageId());
+            long projectedNet = availableNet - villageTax;
+            long floor = c.loyalty() < cfg.criticalUnrestThreshold() ? minNetCritical : minNetNormal;
+            if (projectedNet < floor)
+                continue;
+            if (random.nextDouble() < chance) {
+                try {
+                    LoyaltyService.grantTaxRelief(level, data, feudalData, k.id(), c.villageId(), cfg);
+                    availableNet = projectedNet;
+                    actions++;
+                } catch (RuntimeException ignored) {}
+            }
+        }
+        return actions;
+    }
+
+    /**
+     * Personality-driven vassal stewardship: appeasing restless vassals via delayed tribute cuts or
+     * geographical village transfers, and opportunistically raising tribute on very loyal vassals.
+     */
+    public static int manageNpcVassals(ServerLevel level, KingdomSavedData data, FeudalSavedData feudalData,
+            Kingdom k, long day, RandomSource random, FeudalConfig.Settings cfg) {
+        if (level == null || data == null || feudalData == null || k == null || cfg == null || !cfg.enabled())
+            return 0;
+        if (k.fallen() || !k.active() || !data.npcGoverned(k.id()))
+            return 0;
+        List<VassalContract> vassals = new ArrayList<>(feudalData.vassalsOf(k.id()));
+        if (vassals.isEmpty())
+            return 0;
+
+        KingdomPersonality.Category ethos = KingdomPersonality.forCapital(level, k).category();
+        long suzerainDebt = feudalData.treasuryDebt(k.id());
+        boolean atWar = data.hasActiveWar(k.id());
+
+        int appeaseThreshold;
+        double appeaseChance;
+        int minFloor;
+        boolean allowLowerInDebt;
+        int greedTargetPct;
+        int greedMinLoyalty;
+        int greedMinDelta;
+        double greedChance;
+        switch (ethos) {
+            case RELIGIOUS, AGRICULTURAL, ARTISAN -> {
+                appeaseThreshold = 40;
+                appeaseChance = 0.60;
+                minFloor = 5;
+                allowLowerInDebt = true;
+                greedTargetPct = 20;
+                greedMinLoyalty = 85;
+                greedMinDelta = 2;
+                greedChance = 0.15;
+            }
+            case MILITARY -> {
+                appeaseThreshold = cfg.vassalRebellionThreshold();
+                appeaseChance = 0.30;
+                minFloor = 15;
+                allowLowerInDebt = false;
+                greedTargetPct = 35;
+                greedMinLoyalty = 75;
+                greedMinDelta = 1;
+                greedChance = 0.20;
+            }
+            default -> {
+                appeaseThreshold = 35;
+                appeaseChance = 0.45;
+                minFloor = 10;
+                allowLowerInDebt = true;
+                greedTargetPct = 25;
+                greedMinLoyalty = 85;
+                greedMinDelta = 2;
+                greedChance = 0.15;
+            }
+        }
+
+        vassals.sort(Comparator.comparingInt(VassalContract::loyalty)
+                .thenComparing(VassalContract::vassalKingdomId));
+
+        Village suzCap = PoliticsService.village(level, k.capital());
+        var roadCfg = com.millenairekingdoms.roads.RoadConfig.current();
+        var connected = roadCfg.enabled()
+                ? com.millenairekingdoms.roads.RoadSavedData.get(level).connectedToCapital(data, k.id())
+                : java.util.Set.<UUID>of();
+
+        boolean transferredThisDay = false;
+        int actions = 0;
+        for (VassalContract vc : vassals) {
+            if (VassalService.activeContract(data, feudalData, vc.vassalKingdomId()) == null)
+                continue;
+            var bd = VassalService.loyaltyBreakdown(level, data, feudalData, vc, cfg);
+
+            // Case 1: Appease a restless declining vassal.
+            if (vc.loyalty() < appeaseThreshold
+                    && (bd.netDailyDelta() < 0 || vc.loyalty() < cfg.vassalRebellionThreshold())) {
+                if (random.nextDouble() >= appeaseChance)
+                    continue;
+                int floor = (vc.loyalty() < 20 && ethos != KingdomPersonality.Category.MILITARY)
+                        ? Math.max(0, minFloor - 5)
+                        : minFloor;
+                if (vc.tributePercent() > floor && (allowLowerInDebt || suzerainDebt == 0L)) {
+                    int nextPct = Math.max(floor, vc.tributePercent() - 10);
+                    try {
+                        VassalService.setTributeRate(
+                                level, data, feudalData, k.id(), vc.vassalKingdomId(), nextPct, cfg);
+                        actions++;
+                        continue;
+                    } catch (RuntimeException ignored) {}
+                }
+
+                // Sub-action B: geographical village transfer (at most 1 per suzerain per day).
+                if (!transferredThisDay && vc.loyalty() < 30 && vc.tributePercent() <= floor + 5
+                        && data.members(k.id()).size() >= 3
+                        && (ethos != KingdomPersonality.Category.MILITARY || vc.loyalty() < 20)) {
+                    Kingdom vasRealm = data.kingdom(vc.vassalKingdomId());
+                    Village vasCap = vasRealm == null ? null : PoliticsService.village(level, vasRealm.capital());
+                    if (suzCap != null && suzCap.getCenter() != null
+                            && vasCap != null && vasCap.getCenter() != null) {
+                        UUID bestId = null;
+                        long bestNet = Long.MAX_VALUE;
+                        double bestDist = Double.MAX_VALUE;
+                        for (UUID memberId : data.members(k.id())) {
+                            if (memberId.equals(k.capital()) || data.involves(memberId) || data.sourceBusy(memberId))
+                                continue;
+                            Village mv = PoliticsService.village(level, memberId);
+                            if (mv == null || mv.getCenter() == null)
+                                continue;
+                            double distToVas = mv.getCenter().distSqr(vasCap.getCenter());
+                            double distToSuz = mv.getCenter().distSqr(suzCap.getCenter());
+                            if (distToVas >= distToSuz)
+                                continue;
+                            long inc = EconomyService.memberDailyIncome(
+                                    level, data, k, memberId, connected, roadCfg, feudalData, cfg);
+                            long upk = EconomyService.villageDailyUpkeep(
+                                    level, data, feudalData, k.id(), memberId, day, cfg).afterProsperity();
+                            long net = inc - upk;
+                            int vLoyalty = LoyaltyService.effectiveState(
+                                    data, feudalData, k.id(), memberId, cfg).loyalty();
+                            if (net >= 0L && vLoyalty >= cfg.unrestThreshold())
+                                continue;
+                            if (net < bestNet || (net == bestNet && distToVas < bestDist)
+                                    || (net == bestNet && distToVas == bestDist
+                                            && bestId != null && memberId.compareTo(bestId) < 0)) {
+                                bestNet = net;
+                                bestDist = distToVas;
+                                bestId = memberId;
+                            }
+                        }
+                        if (bestId != null) {
+                            try {
+                                VassalService.transferVillageToVassal(
+                                        level, data, feudalData, k.id(), vc.vassalKingdomId(), bestId, cfg);
+                                transferredThisDay = true;
+                                actions++;
+                            } catch (RuntimeException ignored) {}
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Case 2: Opportunistic tribute increase on strongly loyal, stable vassals.
+            if (!atWar && vc.loyalty() >= greedMinLoyalty && bd.netDailyDelta() >= greedMinDelta
+                    && vc.tributePercent() < greedTargetPct && random.nextDouble() < greedChance) {
+                int nextPct = Math.min(greedTargetPct, vc.tributePercent() + 5);
+                try {
+                    VassalService.setTributeRate(
+                            level, data, feudalData, k.id(), vc.vassalKingdomId(), nextPct, cfg);
+                    actions++;
+                } catch (RuntimeException ignored) {}
             }
         }
         return actions;
